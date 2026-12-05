@@ -423,6 +423,13 @@ int main(int argc, char **argv) {
 	}
 	if (!in) return 1;
 	if (!in->rate || !in->center_hz) { fprintf(stderr, "Give the sample rate (-s) and centre frequency (-F)\n"); return 2; }
+	// Most SDRs have a spike at the centre (0 Hz). Chosen automatically, the centre keeps 15 kHz off
+	// every channel; a centre given with -F might not, so say so. (A recording's centre was fixed
+	// when it was made: nothing to choose there.)
+	for (int i = 0; center && i < nspecs; i++)
+		if (fabs(specs[i].freq - in->center_hz) < 7500)
+			fprintf(stderr, "inmarsat-rx: warning: %.4f MHz is %.1f kHz from the centre, where most SDRs have a spike at 0 Hz: "
+				"choose -F at least 15 kHz away, or leave -F out\n", specs[i].freq / 1e6, fabs(specs[i].freq - in->center_hz) / 1e3);
 	double start_ms = start_arg ? start_arg : in->start_ms ? in->start_ms : wall_ms();
 
 	// Reads of about 50 ms: messages are timed by the read they finish in.
