@@ -25,6 +25,23 @@ rm -rf "$S" "$S.zip"; mkdir -p "$S/sample"
 cp "$B/inmarsat-rx.exe" "$S/"
 cp tests/data/aerol600-i4f3-12k5.cs8 tests/data/aerol600-i4f3-12k5.sigmf-meta "$S/sample/"
 cp LICENSE NOTICE "$S/"
+cp packaging/run-alphasat-stdc.bat "$S/"
+# rtl_tcp and its DLLs (MSYS2's rtl-sdr package), so an RTL-SDR works without installing anything else.
+if [ -x /ucrt64/bin/rtl_tcp.exe ]; then
+  mkdir -p "$S/rtl-sdr"
+  cp /ucrt64/bin/rtl_tcp.exe "$S/rtl-sdr/"
+  for d in $(ldd /ucrt64/bin/rtl_tcp.exe | awk '/\/ucrt64\// {print $3}'); do cp "$d" "$S/rtl-sdr/"; done
+  cp packaging/rtl-sdr-README.txt "$S/rtl-sdr/README.txt"
+  cp packaging/licenses/GPL-2.txt "$S/rtl-sdr/COPYING-rtl-sdr.txt"
+  cp /ucrt64/share/licenses/libusb/COPYING "$S/rtl-sdr/COPYING-libusb.txt"
+  cp /ucrt64/share/licenses/winpthreads/COPYING "$S/rtl-sdr/COPYING-winpthreads.txt"
+  pacman -Q mingw-w64-ucrt-x86_64-rtl-sdr mingw-w64-ucrt-x86_64-libusb mingw-w64-ucrt-x86_64-libwinpthread > "$S/rtl-sdr/VERSIONS.txt"
+  for f in "$S"/rtl-sdr/*.txt; do sed -i 's/\r\?$/\r/' "$f"; done
+else
+  echo "warning: no rtl_tcp (pacman -S mingw-w64-ucrt-x86_64-rtl-sdr): the zip will not include it"
+fi
+# Windows line ends for the text files and the launch script.
+sed -i 's/\r\?$/\r/' "$S/run-alphasat-stdc.bat"
 # Windows line ends for the text files, so Notepad shows them properly.
 for f in packaging/README-Windows.txt; do sed 's/$/\r/' "$f" > "$S/$(basename "$f")"; done
 for f in LICENSE NOTICE; do sed -i 's/$/\r/' "$S/$f"; done

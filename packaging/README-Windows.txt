@@ -7,6 +7,21 @@ inmarsat-rx.exe, with nothing to install. Run it from a Command Prompt or
 PowerShell window in this folder.
 
 
+Quick start: STD-C from Alphasat with an RTL-SDR
+-------------------------------------------------
+
+1. Install the dongle's WinUSB driver once with Zadig (section 3).
+2. Point the antenna at Alphasat, 25 E (section 2).
+3. Open run-alphasat-stdc.bat in Notepad and check the settings at the top:
+   your dongle's ppm correction, the gain, and BIAS (1 powers the LNA through
+   the dongle's bias-tee; set 0 if your LNA is powered another way).
+4. Double-click run-alphasat-stdc.bat. It starts rtl_tcp (included, in
+   rtl-sdr\), the decoder, a window following status.txt, and the live page
+   (http://localhost:8892/). Allow the firewall question on private networks.
+5. Stop with Ctrl+C in the main window, answer N, and send back status.txt
+   and the results folder.
+
+
 1. Check that it works
 ----------------------
 
@@ -49,10 +64,10 @@ This build reaches the radio over the network, on the same PC or another:
 
 RTL-SDR: install the WinUSB driver once with Zadig (https://zadig.akeo.ie:
 Options > List All Devices, "Bulk-In, Interface (Interface 0)", WinUSB,
-Replace Driver), then start rtl_tcp from the Windows RTL-SDR tools (not
-included here) in a window of its own:
+Replace Driver). run-alphasat-stdc.bat does the rest; to run by hand, start
+rtl_tcp (included, in rtl-sdr\) in a window of its own:
 
-    rtl_tcp -a 127.0.0.1 -s 1024000
+    rtl-sdr\rtl_tcp -a 127.0.0.1 -s 1024000
 
 and use  -i rtl_tcp:127.0.0.1:1234 -s 1024000  below.
 
@@ -72,8 +87,8 @@ If you already decode STD-C:
   finds a carrier wherever it is, which is why the examples use it.
 - If you listen to a channel other than 1537.1056 MHz, name it with
   -c FREQ:stdc:alphasat (frequency in MHz) in place of --plan alphasat.
-- -b powers an LNA only through an rtl_tcp that supports the bias-tee (the
-  RTL-SDR Blog Windows tools do); otherwise power it as you do today.
+- -b powers an LNA through the dongle's bias-tee (the included rtl_tcp
+  supports it; the dongle must have one). Otherwise power it as you do today.
 - Comparing the EGC messages with your current decoder's is the most useful
   check of all.
 
