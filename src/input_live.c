@@ -146,7 +146,9 @@ static input_t *open_airspy(const char *arg, const live_opts_t *o) {
 	struct airspy_device *dev;
 	int r = arg && *arg ? airspy_open_sn(&dev, strtoull(arg, NULL, 16)) : airspy_open(&dev);
 	if (r != AIRSPY_SUCCESS) { fprintf(stderr, "Airspy: cannot open (%s)%s\n", airspy_error_name(r),
-		" — is it plugged in, and is the airspy kernel module unloaded (sudo modprobe -r airspy)?"); return NULL; }
+		// libairspy says NOT_FOUND for a device another program has open, too: the commonest case.
+		" — is another program using it (only one can open an SDR at a time: iridium-sniffer, meosar-rx, "
+		"SDR#...)? Is it plugged in, and is the airspy kernel module unloaded (sudo modprobe -r airspy)?"); return NULL; }
 	uint32_t count; airspy_get_samplerates(dev, &count, 0);
 	uint32_t *list = malloc(count * sizeof *list); airspy_get_samplerates(dev, list, count);
 	double rates[16]; int n = 0;
@@ -195,7 +197,8 @@ static input_t *open_hackrf(const char *arg, const live_opts_t *o) {
 	hackrf_device *dev;
 	hackrf_init();
 	int r = hackrf_open_by_serial(arg && *arg ? arg : NULL, &dev);
-	if (r != HACKRF_SUCCESS) { fprintf(stderr, "HackRF: cannot open (%s)\n", hackrf_error_name(r)); hackrf_exit(); return NULL; }
+	if (r != HACKRF_SUCCESS) { fprintf(stderr, "HackRF: cannot open (%s) — is another program using it, or is it unplugged?\n",
+		hackrf_error_name(r)); hackrf_exit(); return NULL; }
 	// Below 2 MS/s the HackRF's filters are poor.
 	static const double rates[] = {2e6, 2.5e6, 4e6, 5e6, 8e6, 10e6, 12.5e6, 16e6, 20e6};
 	double rate = o->rate > 0 ? o->rate : pick_rate(rates, 9, o->half_span, 0);
