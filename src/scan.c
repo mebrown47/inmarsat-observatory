@@ -80,9 +80,12 @@ int scan_report(scan_t *s, carrier_t *out, int max) {
 		if (g < 0) fl[i] = sf[0]; else if (g >= nseg - 1) fl[i] = sf[nseg - 1];
 		else fl[i] = sf[g] + (sf[g + 1] - sf[g]) * (x - g);
 	}
-	int found = 0;
+	// Every run above the floor, then the strongest max of them: a walk that stopped at max would
+	// fill up on the low end of a wide band (10 MS/s of LNA ripple) and never reach the top of it.
+	int found = 0, cap = 256;
+	carrier_t *all = malloc(cap * sizeof *all);
 	const int lo = (int)(n / 2 - EDGE * s->rate / bin), hi = (int)(n / 2 + EDGE * s->rate / bin);
-	for (int i = lo > 0 ? lo : 0; i < hi && i < n && found < max;) {
+	for (int i = lo > 0 ? lo : 0; i < hi && i < n;) {
 		if (sm[i] - fl[i] < ABOVE_DB) { i++; continue; }
 		int j = i, gap = 0;
 		double p = 0, pf = 0, peak = 0;
@@ -95,10 +98,16 @@ int scan_report(scan_t *s, carrier_t *out, int max) {
 		}
 		int end = j - gap;
 		double f = s->centre + ((p > 0 ? pf / p : (i + end) / 2.0) - n / 2) * bin;
-		if (fabs(f - s->centre) > DC_HZ) out[found++] = (carrier_t){f, (end - i) * bin, peak};
+		if (fabs(f - s->centre) > DC_HZ) {
+			if (found == cap) all = realloc(all, (cap *= 2) * sizeof *all);
+			all[found++] = (carrier_t){f, (end - i) * bin, peak};
+		}
 		i = j;
 	}
-	qsort(out, found, sizeof *out, cmp_snr);
+	qsort(all, found, sizeof *all, cmp_snr);
+	if (found > max) found = max;
+	memcpy(out, all, found * sizeof *out);
+	free(all);
 	memset(s->acc, 0, n * sizeof *s->acc);
 	s->ffts = 0; s->ready = 0; s->elapsed = 0;
 	free(db); free(sm); free(fl); free(sf); free(tmp);
