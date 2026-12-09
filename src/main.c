@@ -564,7 +564,10 @@ int main(int argc, char **argv) {
 			for (int i = 0; i < nslots; i++) {
 				channel_info_t ci; channel_info(slots[i].ch, &ci);
 				trials += slots[i].trial;
-				double tol = (slots[i].types[0] == CH_AERO_H || !strcmp(ci.type, "aero") || cr->width > 6000) ? 7000 : 1500;
+				// Around a channel, what is still its own signal: Aero-H+ ~10 kHz wide, STD-C's skirts reach ~2 kHz
+				// out (tried as narrow Aero-L carriers, they only cost CPU), Aero-L 5 kHz apart from its neighbours.
+				double tol = (slots[i].types[0] == CH_AERO_H || !strcmp(ci.type, "aero") || cr->width > 6000) ? 7000
+					: !strcmp(ci.type, "stdc") ? 3000 : 1500;
 				if (fabs(ci.freq - cr->freq) < tol) covered = 1;
 			}
 			for (int g = 0; g < nignore; g++) if (fabs(ignore[g].freq - cr->freq) < 1000 && seconds < ignore[g].until) covered = 1;
