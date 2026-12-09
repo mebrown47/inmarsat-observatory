@@ -265,6 +265,33 @@ static void mobile_hash(unsigned mes, char out[11]) {
 	for (int i = 0; i < 5; i++) snprintf(out + 2 * i, 3, "%02x", h[i]);
 }
 
+// Each LES's TDM, as the signalling channel names it (LES list, announcements): told once per
+// satellite, LES and frequency, so a station can see where the messages to ships go out.
+static les_tdm_t les_tdms[128]; static int nles_tdms;
+static pthread_mutex_t les_lock = PTHREAD_MUTEX_INITIALIZER;
+int channel_les_tdms(les_tdm_t *out, int max) {
+	pthread_mutex_lock(&les_lock);
+	int n = nles_tdms < max ? nles_tdms : max;
+	memcpy(out, les_tdms, n * sizeof *out);
+	pthread_mutex_unlock(&les_lock);
+	return n;
+}
+
+static void note_les_tdm(const channel_t *c, const stdc_sig_t *g) {
+	if (g->dl_mhz < 1525 || g->dl_mhz > 1560 || g->les < 0) return;  // Not a plausible L-band downlink.
+	pthread_mutex_lock(&les_lock);
+	int seen = 0;
+	for (int i = 0; i < nles_tdms && !seen; i++)
+		seen = !strcmp(les_tdms[i].sat, c->sat) && les_tdms[i].les == g->les && fabs(les_tdms[i].mhz - g->dl_mhz) < 0.0005;
+	if (!seen && nles_tdms < (int)(sizeof les_tdms / sizeof les_tdms[0])) {
+		les_tdm_t *t = &les_tdms[nles_tdms++];
+		snprintf(t->sat, sizeof t->sat, "%s", c->sat); t->les = g->les; t->mhz = g->dl_mhz;
+		fprintf(stderr, "stdc: %s LES %d transmits on %.4f MHz (from the %s)\n", c->sat, g->les, g->dl_mhz,
+			g->desc == 0xab ? "LES list" : "announcements");
+	}
+	pthread_mutex_unlock(&les_lock);
+}
+
 static void on_stdc_frame(const unsigned *counts, const unsigned *bytes, const stdc_sig_t *sigs, int nsigs,
 	const stdc_msgpkt_t *msgs, int nmsgs, void *user) {
 	channel_t *c = user;
@@ -273,6 +300,8 @@ static void on_stdc_frame(const unsigned *counts, const unsigned *bytes, const s
 	for (int d = 0; d < 256; d++) { c->tally_n[d] += counts[d]; c->tally_b[d] += bytes[d]; }
 	for (int i = 0; i < nsigs; i++) {
 		const stdc_sig_t *g = &sigs[i];
+		if (g->dl_mhz > 0) note_les_tdm(c, g);
+		if (g->desc == 0xab) continue;  // The LES list is only for the above.
 		char ship[11] = "";
 		if (g->has_mes && mobile_key_len) mobile_hash(g->mes, ship);
 		if (content_enabled() && (g->desc == 0x81 || g->desc == 0x27 || g->desc == 0x83 || g->desc == 0x2a))

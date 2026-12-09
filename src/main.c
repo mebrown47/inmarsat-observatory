@@ -586,6 +586,28 @@ int main(int argc, char **argv) {
 			fprintf(stderr, "scan: trying %.4f MHz (%.0f Hz wide, +%.1f dB) as %s\n", cr->freq / 1e6, cr->width, cr->snr_db,
 				channel_kind_name(types[0]));
 		}
+		// --scan also tries each LES's TDM that a signalling channel has named, when it is in the band:
+		// where messages to ships go out, found without waiting for the spectrum to show it.
+		les_tdm_t tdms[128];
+		int ntdms = scanner ? channel_les_tdms(tdms, 128) : 0;
+		for (int t = 0; t < ntdms; t++) {
+			double f = tdms[t].mhz * 1e6;
+			int trials = 0, covered = 0;
+			for (int i = 0; i < nslots; i++) {
+				channel_info_t ci; channel_info(slots[i].ch, &ci);
+				trials += slots[i].trial;
+				if (fabs(ci.freq - f) < 1500) covered = 1;
+			}
+			for (int g = 0; g < nignore; g++) if (fabs(ignore[g].freq - f) < 1000 && seconds < ignore[g].until) covered = 1;
+			if (covered || trials >= MAX_TRIALS || nslots >= MAX_CHANNELS || fabs(f - in->center_hz) > usable) continue;
+			slot_t *s = &slots[nslots];
+			memset(s, 0, sizeof *s);
+			s->trial = 1; s->types[0] = CH_STDC; s->ntypes = 1; s->ti = 0; s->trial_start = seconds;
+			s->ch = make_channel(s, CH_STDC, f, tdms[t].sat, 1, &opts);
+			nslots++;
+			fprintf(stderr, "scan: trying %.4f MHz as stdc (%s LES %d's TDM, named by the signalling channel)\n",
+				tdms[t].mhz, tdms[t].sat, tdms[t].les);
+		}
 		for (int g = 0; g < nignore;) if (seconds >= ignore[g].until) ignore[g] = ignore[--nignore]; else g++;
 		if (scanner) clusters_gc(slots, nslots);
 

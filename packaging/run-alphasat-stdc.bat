@@ -28,7 +28,7 @@ tasklist /fi "imagename eq rtl_tcp.exe" | find /i "rtl_tcp.exe" >nul && (
   pause & exit /b 1
 )
 
-rem Alphasat's STD-C signalling channel (1537.1056 MHz) from the plan, and --scan for the other STD-C
+rem Alphasat's STD-C signalling channel (1537.1000 MHz) from the plan, and --scan for the other STD-C
 rem carriers within the band. inmarsat-rx sets the bias-tee itself (-b on, otherwise off).
 set OPTS=-i rtl_tcp:127.0.0.1:1234 -s %RATE% --plan alphasat --scan -p %PPM% --web %PORT% --stats 60 --archive results --station %STATION%
 if not "%GAIN%"=="" set OPTS=%OPTS% -g %GAIN%

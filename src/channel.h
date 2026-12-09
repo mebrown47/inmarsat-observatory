@@ -39,4 +39,8 @@ int channel_take_tally(channel_t *c, unsigned long counts[256], unsigned long by
 // The secret key for hashing ships' mobile numbers (HMAC-SHA256). Set once, before decoding.
 void channel_set_mobile_key(const unsigned char *key, int len);
 
+// LES TDM downlinks the STD-C signalling channels have named so far (LES list, announcements).
+typedef struct { char sat[24]; int les; double mhz; } les_tdm_t;
+int channel_les_tdms(les_tdm_t *out, int max);
+
 #endif

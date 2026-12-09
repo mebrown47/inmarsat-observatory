@@ -52,7 +52,7 @@ pointed at a satellite with a clear view in that direction.
 the horizon from the UK.)
 
 The program knows I-4 F3's carriers well. For Alphasat it knows only the STD-C
-signalling channel, 1537.1056 MHz, so outside the Americas use --scan: it
+signalling channel, 1537.1000 MHz, so outside the Americas use --scan: it
 looks for carriers in the band you tune, tries each one, and keeps those that
 decode. Please send back what it finds (section 4).
 
@@ -85,7 +85,7 @@ If you already decode STD-C:
 - Give your usual frequency correction with -p PPM. At 1.5 GHz every 1 ppm is
   1.5 kHz, and the decoder searches only +/-2.5 kHz around a channel; --scan
   finds a carrier wherever it is, which is why the examples use it.
-- If you listen to a channel other than 1537.1056 MHz, name it with
+- If you listen to a channel other than 1537.1000 MHz, name it with
   -c FREQ:stdc:alphasat (frequency in MHz) in place of --plan alphasat.
 - -b powers an LNA through the dongle's bias-tee (the included rtl_tcp
   supports it; the dongle must have one). Otherwise power it as you do today.

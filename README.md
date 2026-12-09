@@ -46,7 +46,7 @@ read it.
 inmarsat-rx -i airspy -b -c 1545.1697:aerol600 -c 1545.0745:aerol1200 -c 1546.005:aero -c 1546.020:aero
 
 # STD-C from Alphasat over a SpyServer node
-inmarsat-rx -i spyserver:HOST:PORT -c 1537.1056:stdc
+inmarsat-rx -i spyserver:HOST:PORT -c 1537.1000:stdc
 
 # A recording (SigMF metadata supplies rate, centre and format)
 inmarsat-rx -i capture.sigmf-meta -c 1545.1697:aerol600

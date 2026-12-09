@@ -204,7 +204,12 @@ static void parse(stdc_t *s, const uint8_t *frame, int size);
 // Signalling layouts as public descriptions of STD-C give them (checked against the inmarsat-sniffer
 // project, GPL-3.0, as a reference only; no code copied). Long packets (descriptor bit 7 set) carry a
 // length byte after the descriptor; short ones do not. The LES byte holds the satellite in its top two
-// bits. Only the fields named here are read: never a message's contents.
+// bits. Only the fields named here are read: never a message's contents. Downlink channels count in
+// 2.5 kHz steps from 1530.0 MHz at channel 8000. (The reference uses 1530.5, 0.5 MHz high: I-4 F3's
+// LES list on the feeder named LES 1, 2, 3, 4, 12 and 21 exactly 0.5 MHz above the six TDMs the feeder
+// receives there, 1539.525-1539.685 MHz.)
+static double dl_mhz(const uint8_t *p) { return (((int)p[0] << 8 | p[1]) - 8000) * 0.0025 + 1530.0; }
+
 static void signalling(stdc_t *s, const uint8_t *f, int len) {
 	int d = f[0];
 	stdc_sig_t g = {.desc = d, .les = -1, .sat = -1, .lc = -1, .pres = -1, .pkt_no = -1};
@@ -212,7 +217,13 @@ static void signalling(stdc_t *s, const uint8_t *f, int len) {
 	switch (d) {
 	case 0x27: case 0x2a: if (len >= 8) { mes_at = 1; les_at = 4; lc_at = 5; } break;   // channel clear, inbound message ack
 	case 0x08: if (len >= 6) { les_at = 1; lc_at = 2; } break;                         // acknowledgement request
-	case 0x81: if (len >= 17) { mes_at = 2; les_at = 5; lc_at = 9; g.pres = f[14]; } break;  // announcement
+	case 0x81: if (len >= 17) { mes_at = 2; les_at = 5; lc_at = 9; g.pres = f[14]; g.dl_mhz = dl_mhz(f + 6); } break;  // announcement
+	case 0xab:  // LES list: a count, then 6 bytes per LES (satellite and LES, ..., its TDM's channel)
+		if (len >= 6)
+			for (int i = 0, j = 4; i < f[3] && j + 5 < len - 2 && s->nsigs < STDC_MAX_SIGS; i++, j += 6)
+				s->sigs[s->nsigs++] = (stdc_sig_t){.desc = d, .sat = f[j] >> 6, .les = f[j] & 0x3f, .lc = -1, .pres = -1,
+					.pkt_no = -1, .dl_mhz = dl_mhz(f + j + 4)};
+		return;
 	case 0x83: if (len >= 16) { mes_at = 2; les_at = 5; lc_at = 7; } break;            // logical channel assignment
 	case 0xa3: case 0xa8: if (len >= 9) { mes_at = 2; les_at = 5; } break;             // individual poll, confirmation
 	case 0xaa: if (len >= 7) { les_at = 2; lc_at = 3; g.pkt_no = f[4]; g.payload = len - 7; } break;  // message (size only)

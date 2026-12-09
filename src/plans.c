@@ -36,8 +36,9 @@ const plan_channel_t PLAN[] = {
 	// LES TDM carriers whose bulletin boards report AOR-E, as 1541.450 does (Atlanta, 2026-10-29).
 	{"i3f5", 1539.5050, "stdc"}, {"i3f5", 1539.5950, "stdc"}, {"i3f5", 1539.6150, "stdc"}, {"i3f5", 1539.6350, "stdc"},
 	{"i3f5", 1539.6650, "stdc"},
-	// Alphasat NCS over the UK SpyServer: ~5.6 kHz above the nominal 1537.100.
-	{"alphasat", 1537.1056, "stdc"},
+	// Alphasat NCS (IOR, LES 44): 1537.1000, as an Airspy in the UK receives it (2026-12-09, 15 dB).
+	// An earlier UK SpyServer showed it 5.6 kHz high: that node's own clock.
+	{"alphasat", 1537.1000, "stdc"},
 };
 const int NPLAN = sizeof PLAN / sizeof PLAN[0];
 

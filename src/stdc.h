@@ -41,6 +41,7 @@ typedef struct {
 	int lc;                    // Logical channel, or -1.
 	int pres;                  // Announcement: presentation (0 IA5, else other), or -1.
 	int pkt_no, payload;       // Message packet: sequence number and payload bytes; else -1, 0.
+	double dl_mhz;             // Announcement and LES list: the LES's TDM downlink in MHz; else 0.
 } stdc_sig_t;
 #define STDC_MAX_SIGS 64
 
