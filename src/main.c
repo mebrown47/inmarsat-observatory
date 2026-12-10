@@ -510,10 +510,11 @@ int main(int argc, char **argv) {
 	// A live source that delivers fewer samples than its rate loses them before they reach us (an
 	// SDR's own buffer overrunning on a slow USB host): nothing else would show it, so check.
 	const int live = input_is_live(input);
+	int input_failed = 0;
 	const double wall0 = wall_ms(); long long consumed0 = 0; int rate_checked = 0;
 	for (int k = 0; !stop; k ^= 1) {
 		int n = in->read(in, bufs[k], block);
-		if (n <= 0) { if (n < 0) fprintf(stderr, "Input error\n"); break; }
+		if (n <= 0) { if (n < 0) { fprintf(stderr, "Input error\n"); input_failed = 1; } break; }
 		if (input_dropped) {
 			fprintf(stderr, "Dropped %lld samples (decoding fell behind or USB overrun)\n", input_dropped);
 			dropped_total += input_dropped; input_dropped = 0;
@@ -653,5 +654,5 @@ int main(int argc, char **argv) {
 	scan_free(scanner);
 	in->close(in); out_close(); archive_close();
 	free(bufs[0]); free(bufs[1]);
-	return 0;
+	return input_failed;  // A live source that stopped: non-zero, for the service manager.
 }

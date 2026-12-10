@@ -208,10 +208,12 @@ else
   warn "no plugdev group on this system: the service may not be able to open the SDR"
 fi
 BLACKLIST=/etc/modprobe.d/blacklist-airspy-v4l2.conf
-if [ ! -f "$BLACKLIST" ]; then
-  printf '# Written by inmarsat-observatory install.sh: libairspy, not the V4L2 driver, runs the R2.\nblacklist airspy\n' \
+# "blacklist" alone still lets a hot-plugged Airspy (moved to another USB port, say) load the driver;
+# "install ... /bin/false" stops it loading at all.
+if [ ! -f "$BLACKLIST" ] || ! grep -q '^install airspy' "$BLACKLIST"; then
+  printf '# Written by inmarsat-observatory install.sh: libairspy, not the V4L2 driver, runs the R2.\nblacklist airspy\ninstall airspy /bin/false\n' \
     | root_write "$BLACKLIST" 0644
-  ok "kernel airspy (V4L2) driver blacklisted"
+  ok "kernel airspy (V4L2) driver blocked"
 fi
 if lsmod 2>/dev/null | grep -q '^airspy '; then as_root modprobe -r airspy || true; fi
 

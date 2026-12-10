@@ -55,9 +55,19 @@ static void ring_close(ring_t *r) {
 	pthread_mutex_lock(&r->lock); r->closed = 1; pthread_cond_broadcast(&r->ready); pthread_mutex_unlock(&r->lock);
 }
 
+// Waits for samples, but not for ever: an SDR unplugged (or taken by a kernel driver) stops the
+// stream without any error from its library, and a receiver waiting silently looks alive. After
+// 10 s with nothing, say so and give up (-1), so a service manager restarts it and it reopens the device.
 static int ring_read(ring_t *r, float *iq, int max) {
 	pthread_mutex_lock(&r->lock);
-	while (!r->len && !r->closed) pthread_cond_wait(&r->ready, &r->lock);
+	while (!r->len && !r->closed) {
+		struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += 10;
+		if (pthread_cond_timedwait(&r->ready, &r->lock, &until) == ETIMEDOUT && !r->len && !r->closed) {
+			pthread_mutex_unlock(&r->lock);
+			fprintf(stderr, "No samples from the SDR for 10 s: unplugged, or claimed by another driver or program?\n");
+			return -1;
+		}
+	}
 	int n = r->len < max ? r->len : max;
 	for (int i = 0; i < n; i++) {
 		int at = (r->head + i) % r->cap;
