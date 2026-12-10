@@ -159,6 +159,9 @@ static input_t *open_airspy(const char *arg, const live_opts_t *o) {
 	if (!rate) { fprintf(stderr, "Airspy: %.0f S/s not offered. ", o->rate); list_rates(rates, n); airspy_close(dev); return NULL; }
 	airspy_set_sample_type(dev, AIRSPY_SAMPLE_FLOAT32_IQ);
 	airspy_set_samplerate(dev, (uint32_t)rate);
+	// 12-bit samples packed, not one per 16-bit word: 30 MB/s instead of 40 at 10 MS/s, nothing lost.
+	// Unpacked, some USB 2 hosts cannot keep up, and the Airspy drops samples without telling us.
+	int packed = airspy_set_packing(dev, 1) == AIRSPY_SUCCESS;
 	int gain = o->gain ? atoi(o->gain) : 12;
 	if (gain < 0) gain = 0;
 	if (gain > 21) gain = 21;
@@ -172,7 +175,8 @@ static input_t *open_airspy(const char *arg, const live_opts_t *o) {
 	if ((r = airspy_start_rx(dev, airspy_cb, l)) != AIRSPY_SUCCESS) { fprintf(stderr, "Airspy: start failed (%s)\n", airspy_error_name(r)); l->stop = NULL; airspy_close(dev); live_close(in); return NULL; }
 	// The firmware sets up the tuner on RX start, so the frequency goes after it (as airspy_rx does).
 	airspy_set_freq(dev, (uint32_t)llround(tune));
-	fprintf(stderr, "Airspy: %.0f S/s, linearity gain %d, bias-tee %s\n", rate, gain, o->bias ? "ON" : "off");
+	fprintf(stderr, "Airspy: %.0f S/s, linearity gain %d, bias-tee %s%s\n", rate, gain, o->bias ? "ON" : "off",
+		packed ? ", packed" : "");
 	return in;
 }
 #endif

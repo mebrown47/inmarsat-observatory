@@ -507,12 +507,28 @@ int main(int argc, char **argv) {
 	float *bufs[2] = {malloc((size_t)block * 2 * sizeof(float)), malloc((size_t)block * 2 * sizeof(float))};
 	long long consumed = 0, dropped_total = 0; double next_stats = stats_every, next_web = 0;
 	long long minute = (long long)floor(start_ms / 60000);
+	// A live source that delivers fewer samples than its rate loses them before they reach us (an
+	// SDR's own buffer overrunning on a slow USB host): nothing else would show it, so check.
+	const int live = input_is_live(input);
+	const double wall0 = wall_ms(); long long consumed0 = 0; int rate_checked = 0;
 	for (int k = 0; !stop; k ^= 1) {
 		int n = in->read(in, bufs[k], block);
 		if (n <= 0) { if (n < 0) fprintf(stderr, "Input error\n"); break; }
 		if (input_dropped) {
 			fprintf(stderr, "Dropped %lld samples (decoding fell behind or USB overrun)\n", input_dropped);
 			dropped_total += input_dropped; input_dropped = 0;
+		}
+		if (live && !rate_checked) {
+			double secs = (wall_ms() - wall0) / 1000;
+			if (secs < 10) consumed0 = consumed;  // Skip the start-up.
+			else if (secs >= 40) {
+				double got = (consumed - consumed0) / (secs - 10);
+				if (got < 0.98 * in->rate)
+					fprintf(stderr, "inmarsat-rx: WARNING: the source delivers %.2f MS/s, not %.2f: %.0f%% of the samples are lost "
+						"(USB too slow for this rate, or, with \"Dropped\" lines, decoding too slow). Decoding will suffer: try "
+						"another USB port, a lower rate (-s), or a faster machine.\n", got / 1e6, in->rate / 1e6, 100 * (1 - got / in->rate));
+				rate_checked = 1;
+			}
 		}
 		pool.iq = bufs[k]; pool.n = n; pool.now_ms = start_ms + consumed / in->rate * 1000; pool.nchannels = nslots;
 		pool.nclusters = nclusters;
