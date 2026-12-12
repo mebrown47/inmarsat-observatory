@@ -220,7 +220,10 @@ static int cluster_for(double freq) {
 	int i = cluster_find(clusters, nclusters, freq);
 	if (i >= 0) return i;
 	if (nclusters == MAX_CLUSTERS) return 0;  // Cannot happen with 64 channels in 32 clusters of 250 kHz; stay safe.
-	clusters[nclusters] = (cluster_t){.center = freq, .half = 0};
+	// A cluster made for a channel --scan found takes the planned width (CLUSTER_MAX_SPAN), not just
+	// that one channel: channels found near it later join it, instead of each running its own first
+	// stage at the full input rate (24 scanned channels at 10 MS/s had grown to 7 cores that way).
+	clusters[nclusters] = (cluster_t){.center = freq, .half = CLUSTER_MAX_SPAN / 2};
 	if (clusters_off) clusters[nclusters].passthrough = 1, clusters[nclusters].rate = in_rate_g, clusters[nclusters].center = in_center_g;
 	else cluster_init(&clusters[nclusters], in_rate_g, in_center_g);
 	return nclusters++;
