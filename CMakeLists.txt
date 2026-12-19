@@ -42,6 +42,10 @@ add_executable(inmarsat-rx
 	src/plans.c src/events.c src/archive.c src/web.c src/scan.c src/cluster.c src/sha256.c src/content.c src/compat.c ${CMAKE_CURRENT_BINARY_DIR}/web_page.c
 	${CMAKE_CURRENT_BINARY_DIR}/content_page.c)
 target_link_libraries(inmarsat-rx m Threads::Threads)
+
+# Run by tests/run_tests.sh; includes src/stdc.c itself.
+add_executable(test-stdc-split tests/test_stdc_split.c src/fec.c)
+target_link_libraries(test-stdc-split m)
 if(WIN32)
 	# Windows (MSYS2 / MinGW-w64): Winsock and the system random generator.
 	target_link_libraries(inmarsat-rx ws2_32 bcrypt)

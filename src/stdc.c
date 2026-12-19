@@ -23,6 +23,7 @@
 #define SYNC_HOLD 96
 #define MAX_BER 0.15                  // Frames with more channel errors are dropped.
 #define EGC_TIMEOUT_MS (10 * 60 * 1000.0)
+#define MULTI_GAP_MS 12000.0  // A split packet resumes in the next frame (8.64 s); later means a frame was lost.
 
 static const uint8_t UNIQUE_WORD[64] = {
 	0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1, 0,
@@ -83,7 +84,7 @@ struct stdc {
 	float ring[FRAME_SYMBOLS]; int head, filled, since_frame;
 	stdc_stats_t stats;
 	egc_t *egc; int negc, egccap;
-	uint8_t *multi; int multi_len, multi_total, multi_active;
+	uint8_t *multi; int multi_len, multi_total, multi_active; double multi_at;
 	double now;
 };
 
@@ -258,14 +259,21 @@ static void packet(stdc_t *s, const uint8_t *f, int len) {
 		const uint8_t *inner = f + 2; int n = len - 4;
 		s->multi_total = packet_length(inner, 0, n);
 		s->multi = realloc(s->multi, n); memcpy(s->multi, inner, n);
-		s->multi_len = n; s->multi_active = 1;
+		s->multi_len = n; s->multi_active = 1; s->multi_at = s->now;
+	} else if (d == 0xbe && s->multi_active && s->now - s->multi_at > MULTI_GAP_MS) {
+		s->multi_active = 0;  // Its middle was lost: never join pieces of two different packets.
 	} else if (d == 0xbe && s->multi_active && len >= 4) {
 		int n = len - 4;
+		s->multi_at = s->now;
 		s->multi = realloc(s->multi, s->multi_len + n);
 		memcpy(s->multi + s->multi_len, f + 2, n); s->multi_len += n;
 		if (s->multi_len >= s->multi_total - 2) {
-			int total = s->multi_total < s->multi_len ? s->multi_total : s->multi_len;
-			uint8_t *inner = s->multi; s->multi = NULL; s->multi_active = 0;
+			// The network sends a split packet without its own checksum (each piece has one), so the pieces
+			// come to total - 2 bytes. Zeros there make the full length, and parse() takes 0 as "none".
+			int total = s->multi_total;
+			uint8_t *inner = realloc(s->multi, total > s->multi_len ? total : s->multi_len);
+			if (total > s->multi_len) memset(inner + s->multi_len, 0, total - s->multi_len);
+			s->multi = NULL; s->multi_active = 0;
 			parse(s, inner, total);
 			free(inner);
 		}

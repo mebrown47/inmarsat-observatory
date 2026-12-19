@@ -43,6 +43,9 @@ else
   check "CPDLC for C-GFAJ decoded by libacars" "grep '\"reg\":\"C-GFAJ\"' '$TMP/out.jsonl' | grep -q '\"kind\":\"CPDLC\"'"
 fi
 
+# STD-C packets split across two frames (no recording here has one, so they are made up).
+check "STD-C broadcast split across frames comes out whole" "'$BUILD/test-stdc-split'"
+
 # The loops act sample by sample, so how the input is blocked changes nothing.
 # (Record times follow the read a message completes in, so compare the messages themselves; and
 # two channels' messages that complete in the same read may come out in either order, as the
