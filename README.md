@@ -1,14 +1,131 @@
-# inmarsat-rx
+# Inmarsat Observatory
 
-A standalone Inmarsat L-band decoder in C: **Aero ACARS** (Aero-H+ 10.5 kbit/s OQPSK and
-Aero-L 600/1200 bit/s MSK P-channels, with FANS-1/A CPDLC and ADS-C through libacars) and
-**STD-C EGC** (SafetyNET / FleetNET). It decodes every channel you list at once, from an SDR, a
-network source or an IQ file, and writes one JSON record per message to stdout and/or UDP.
+Receive and decode what Inmarsat satellites send down on L-band (1.5 GHz), with a small antenna and
+an SDR:
 
-The DSP and decoders are ported from the SDR Workbench's browser decoders and give the same
-results on the same recordings; see [Tests](#tests).
+- **Aero**: ACARS to and from aircraft over the oceans and remote areas, with CPDLC (pilot–controller
+  messages) and ADS-C (position reports) decoded. Aero-H+ (10.5 kbit/s) and Aero-L (600/1200 bit/s).
+- **STD-C**: maritime safety broadcasts (SafetyNET navigation and weather warnings, FleetNET), plus
+  ship-traffic signalling, recorded as metadata only (see [STD-C ship traffic](#std-c-ship-traffic)).
 
-## Build
+It runs as a service with a **live page** (what the receiver hears now) and an **Observatory**
+(history: traffic, aircraft, channel health). The decoder, `inmarsat-rx`, also works on its own:
+JSON records to stdout or UDP, from an SDR, a network source or a recording.
+
+**Status: pre-release.** It runs at several stations in North America and Europe; expect rough edges,
+and please report them ([Getting help](#getting-help)).
+
+## Getting started
+
+### What you need
+
+- **An L-band antenna with an LNA.** A small active patch (for example the RTL-SDR Blog L-band patch)
+  is enough: stations decode at 8–17 dB SNR with one. It must see the satellite: outdoors or behind
+  plain glass works; roof tiles, insulation and coated (low-E) glass cost a lot.
+- **Power for the LNA.** Most active patches take it up the coax from the SDR's bias-tee (`-b`).
+  Never switch a bias-tee on into an antenna that is a DC short.
+- **An SDR.** How wide it tunes decides what one receiver can cover:
+
+| SDR | Rate | Covers on one satellite |
+|---|---|---|
+| RTL-SDR (via `rtl_tcp`) | up to 2.4 MS/s | STD-C signalling channel, **or** the land earth station channels, **or** Aero |
+| Airspy Mini | 3 or 6 MS/s | Aero, or STD-C (not both: on Alphasat they are 8 MHz apart) |
+| Airspy R2 | 2.5 or 10 MS/s | at 10 MS/s: everything (STD-C signalling and LES channels, and Aero) |
+| HackRF | up to 20 MS/s | as the R2 (supported, but not yet tried on a live Inmarsat signal) |
+
+  Two cheaper receivers (say one for STD-C, one for Aero) do the same job as one wide one.
+- **A Linux computer** (Debian or Ubuntu; ARM boards are untested), or **Windows 10/11** for the
+  decoder and live page alone. What we have measured:
+
+| Setup | Computer | Load |
+|---|---|---|
+| 3 MS/s, Aero only (6 carriers) | 2011 laptop, i5-2520M (2 cores) | ~1.7 of 4 threads |
+| 2.5 MS/s, STD-C only | Intel N100 (4 cores) | ~0.2 of a core |
+| 10 MS/s, everything, `--scan` (25 channels) | i5-10500T (6 cores) | ~3 cores |
+| 10 MS/s, everything, `--scan` | Intel N100 | **too much**: samples dropped |
+
+  At 10 MS/s an Airspy also needs ~40 MB/s over USB, which some machines' USB controllers do not
+  deliver. The receiver warns about this within 40 seconds (see [Checking it works](#checking-it-works)).
+
+### Which satellite
+
+Point the antenna at one of these (the plans the decoder knows; `inmarsat-rx --plans`):
+
+| Plan | Satellite | Covers | Example look angle (azimuth, elevation) |
+|---|---|---|---|
+| `alphasat` | Alphasat, 25°E | Europe, Africa, Middle East | London 149°, 27°; Dublin 143°, 23°; Madrid 140°, 35° |
+| `i4f3` | Inmarsat-4 F3, 98°W | Americas | New York 214°, 37°; Denver 169°, 43°; Atlanta 204°, 48° |
+| `i3f5` | Inmarsat-3 F5, 54°W | Atlantic | Lisbon 238°, 26°; Rio 334°, 61° |
+
+Any satellite look-angle calculator gives yours. Aim the **face** of the patch at the satellite: for
+26° of elevation it stands nearly upright, tilted back about 26°, not lying flat. The plans list only
+the carriers we know; `--scan` finds the rest.
+
+### Install (Linux)
+
+```bash
+git clone https://github.com/mebrown47/inmarsat-observatory.git
+cd inmarsat-observatory && ./install.sh
+```
+
+It installs the packages, builds, runs the tests, and asks for the source, satellite, gain, bias-tee,
+scanning, UDP feeds and a station name. It then starts the receiver and the Observatory as services:
+the live page on `http://HOST:8892/`, the Observatory on `:8893`. Settings are in
+`/etc/inmarsat-observatory.conf` (the `RX_ARGS` line); after editing, `sudo systemctl restart
+inmarsat-rx`. `./install.sh --update` updates.
+
+- **Airspy or HackRF**: plugged in on USB. With more than one Airspy (say another for Iridium), name
+  this one by serial: `-i airspy:SERIAL` (`grep -h "AIRSPY SN" /sys/bus/usb/devices/*/serial`).
+- **RTL-SDR**: run `rtl_tcp -a 127.0.0.1` beside the dongle (`sudo apt install rtl-sdr`) and give the
+  source `rtl_tcp:127.0.0.1:1234`. `-b` reaches the dongle's bias-tee only through an `rtl_tcp` that
+  supports it (RTL-SDR Blog's does).
+- One SDR serves one program at a time.
+
+Settings lines for common setups (put your station name in; `-b` only if your LNA takes power from
+the SDR):
+
+```bash
+# Airspy R2, Alphasat, everything: STD-C signalling and LES channels, and Aero
+RX_ARGS="-i airspy -s 10000000 -F 1541.6 --plan alphasat -g 18 -b --scan --station NAME"
+# Airspy Mini or R2, Alphasat, Aero only
+RX_ARGS="-i airspy -s 3000000 -F 1545.5 --plan alphasat -g 18 -b --scan --station NAME"
+# STD-C signalling channel only (safety broadcasts); for an RTL-SDR, -i rtl_tcp:127.0.0.1:1234
+RX_ARGS="-i airspy --plan alphasat -g 18 -b --scan --station NAME"
+```
+
+SDR clocks are rarely exact (one Airspy Mini here reads 6 kHz high at 1.5 GHz), so keep `--scan` on:
+it finds carriers wherever they appear.
+
+### Windows
+
+Download the zip from [Releases](https://github.com/mebrown47/inmarsat-observatory/releases), unzip
+it, and read `README-Windows.txt`. It is one `inmarsat-rx.exe` with the live page, `rtl_tcp` for an
+RTL-SDR, and a one-click STD-C script. Airspy and HackRF over USB, CPDLC/ADS-C decoding and the
+Observatory are not in the Windows build yet (an Airspy works through SpyServer).
+
+### Checking it works
+
+On the live page, each channel should show **in sync**, an SNR of roughly 8 dB or more, and low BER.
+STD-C safety broadcasts arrive a few times an hour; Aero traffic within minutes. Then, after half an
+hour:
+
+```bash
+journalctl -u inmarsat-rx | grep -E "WARNING|Dropped|No samples"
+```
+
+Nothing printed is good. **WARNING … delivers … MS/s** means the USB cannot keep up at that rate (try
+another port or controller, or a lower rate); **Dropped** means the computer cannot (fewer channels,
+a lower rate, or a faster machine); **No samples** means the SDR was unplugged or taken by something
+else.
+
+### Getting help
+
+[Open an issue](https://github.com/mebrown47/inmarsat-observatory/issues/new/choose). The form asks for
+the version (`cat /opt/inmarsat-observatory/VERSION`, or `VERSION.txt` on Windows), your SDR,
+antenna and computer, the `RX_ARGS` line, the start of `journalctl -u inmarsat-rx`, and a screenshot
+of the live page.
+
+## Building by hand
 
 ```bash
 sudo apt install build-essential cmake pkg-config libairspy-dev libhackrf-dev
@@ -22,9 +139,9 @@ through `rtl_tcp` (start `rtl_tcp -a 127.0.0.1` next to the dongle).
 
 ### Windows (MSYS2, MinGW-w64)
 
-In progress: recordings, `rtl_tcp` and SpyServer sources, stdout, UDP, the archive and both web
-pages work natively; Airspy and HackRF over USB follow. In an MSYS2 **UCRT64** shell (not the
-MSYS one, whose compiler builds against its POSIX emulation DLL instead; CMake warns if so):
+Recordings, `rtl_tcp` and SpyServer sources, stdout, UDP, the archive and both web pages work
+natively; Airspy and HackRF over USB do not yet. In an MSYS2 **UCRT64** shell (not the MSYS one,
+whose compiler builds against its POSIX emulation DLL instead; CMake warns if so):
 
 ```bash
 pacman -S --needed git diffutils mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,python}
