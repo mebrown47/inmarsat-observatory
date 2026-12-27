@@ -41,8 +41,18 @@ typedef struct {
 	int les, lc, pres, pkt_no, payload;
 } ev_stdc_sig_t;
 
+// Aero P-channel C-channel assignment metadata (SUs 0x31..0x34): aes_hash is HMAC-SHA256 keyed.
+typedef struct {
+	double t_ms, freq_hz, tx_freq_hz, p_freq_hz;
+	const char *sat, *p_svc, *ges_id, *aes_hash;
+	unsigned char su_type, octet6;
+	int priority, rx_spotbeam, tx_spotbeam, in_passband;
+	double p_ch_offset_hz, p_ch_snr_db;
+} ev_c_assign_t;
+
 void events_acars(const ev_acars_t *e);
 void events_stdc_sig(const ev_stdc_sig_t *e);
 void events_egc(const ev_egc_t *e);
+void events_c_assign(const ev_c_assign_t *e);
 
 #endif

@@ -60,3 +60,19 @@ void events_stdc_sig(const ev_stdc_sig_t *e) {
 	archive_write(e->t_ms, b.s);
 	jb_free(&b);
 }
+
+void events_c_assign(const ev_c_assign_t *e) {
+	if (!archive_enabled()) return;
+	jbuf_t b = {0};
+	jb_printf(&b, "{\"e\":\"cassign\",\"t\":%.0f,\"freq\":%.0f,\"tx_freq\":%.0f,\"p_freq\":%.0f",
+		e->t_ms, e->freq_hz, e->tx_freq_hz, e->p_freq_hz);
+	jb_key(&b, "sat"); jb_str(&b, e->sat);
+	jb_key(&b, "svc"); jb_str(&b, e->p_svc);
+	jb_key(&b, "ges"); jb_str(&b, e->ges_id);
+	jb_key(&b, "aes_hash"); jb_str(&b, e->aes_hash);
+	jb_printf(&b, ",\"su\":\"%02x\",\"oct6\":\"%02x\",\"prio\":%d,\"rx_spot\":%d,\"tx_spot\":%d,\"p_off\":%.1f,\"p_snr\":%.1f,\"in_band\":%d}",
+		e->su_type, e->octet6, e->priority, e->rx_spotbeam ? 1 : 0, e->tx_spotbeam ? 1 : 0,
+		e->p_ch_offset_hz, e->p_ch_snr_db, e->in_passband ? 1 : 0);
+	archive_write(e->t_ms, b.s);
+	jb_free(&b);
+}

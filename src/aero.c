@@ -40,7 +40,7 @@ typedef struct { aero_acars_t msg; size_t textcap; int age; } fragment_t;
 
 struct aero {
 	int bit_rate, cols, raw_blocks;
-	aero_acars_cb on_acars; aero_data_cb on_data; void *user;
+	aero_acars_cb on_acars; aero_data_cb on_data; aero_c_assign_cb on_c_assign; void *user;
 	float *s1, *s2; size_t cap1, cap2; int len;  // H+: I and Q streams. L: s1 = bits.
 	long long base, next;                        // Absolute index of s1[0]; next frame start (-1: search). 64-bit: long is 32 on Windows.
 	float prev; int parity;
@@ -94,6 +94,7 @@ void aero_free(aero_t *a) {
 
 aero_stats_t aero_stats(const aero_t *a) { return a->stats; }
 void aero_set_raw_blocks(aero_t *a, int on) { a->raw_blocks = on; }
+void aero_set_c_assign_cb(aero_t *a, aero_c_assign_cb cb) { a->on_c_assign = cb; }
 
 static int odd_parity(int b) { b ^= b >> 4; b ^= b >> 2; b ^= b >> 1; return b & 1; }
 
@@ -231,6 +232,30 @@ static void signal_unit(aero_t *a, const uint8_t *su) {
 			} else isu_append(x, su + 2, 8);
 			return;
 		}
+	} else if (type >= 0x31 && type <= 0x34) {
+		if (!a->on_c_assign) return;
+		uint32_t aes_id = ((uint32_t)su[1] << 16) | ((uint32_t)su[2] << 8) | su[3];
+		if (!aes_id) return;
+		int ch_rx = ((su[6] & 0x7f) << 8) | su[7];
+		int ch_tx = ((su[8] & 0x7f) << 8) | su[9];
+		double rx_hz = 1510000000.0 + ch_rx * 2500.0;
+		double tx_hz = 1611500000.0 + ch_tx * 2500.0;
+		// Plausible L-band aeronautical mobile-satellite downlink (1525-1560 MHz) and uplink (1626.5-1660.5 MHz).
+		if (rx_hz < 1525000000.0 || rx_hz > 1560000000.0) return;
+		if (tx_hz < 1626500000.0 || tx_hz > 1660500000.0) return;
+		aero_c_assign_t ca = {
+			.type = (uint8_t)type,
+			.priority = (type == 0x31 || type == 0x32) ? 2 : type == 0x33 ? 1 : 0,
+			.aes_id = aes_id,
+			.octet6 = su[5],
+			.rx_spotbeam = (su[6] & 0x80) != 0,
+			.tx_spotbeam = (su[8] & 0x80) != 0,
+			.rx_freq_hz = rx_hz,
+			.tx_freq_hz = tx_hz,
+		};
+		snprintf(ca.aes, sizeof ca.aes, "%06X", (unsigned)(aes_id & 0xffffff));
+		snprintf(ca.ges, sizeof ca.ges, "%02X", su[4]);
+		a->on_c_assign(&ca, a->user);
 	}
 }
 

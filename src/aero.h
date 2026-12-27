@@ -19,13 +19,27 @@ typedef struct {
 	int synced; long frames, su_ok, su_bad, messages; double ber;  // ber < 0: none yet.
 } aero_stats_t;
 
+// C-channel assignment (P-channel SUs 0x31..0x34): circuit-mode voice/data channel allocation.
+typedef struct {
+	uint8_t type;       // 0x31 distress, 0x32 flight safety, 0x33 other safety, 0x34 non-safety
+	int priority;       // 2 (distress / flight safety), 1 (other safety), 0 (non-safety)
+	uint32_t aes_id;    // 24-bit Aircraft Earth Station ID
+	char aes[7], ges[3];
+	uint8_t octet6;     // SU octet 6 (channel/bearer parameters)
+	int rx_spotbeam, tx_spotbeam;
+	double rx_freq_hz;  // Downlink (satellite -> aircraft): 1510.0 + ch_rx * 0.0025 MHz
+	double tx_freq_hz;  // Uplink   (aircraft -> satellite): 1611.5 + ch_tx * 0.0025 MHz
+} aero_c_assign_t;
+
 typedef void (*aero_acars_cb)(const aero_acars_t *msg, void *user);
 // Non-ACARS user data (aes, ges, payload bytes).
 typedef void (*aero_data_cb)(const char *aes, const char *ges, const uint8_t *data, int len, void *user);
+typedef void (*aero_c_assign_cb)(const aero_c_assign_t *ca, void *user);
 
 typedef struct aero aero_t;
 // bit_rate: 10500 (Aero-H+) or 600 / 1200 (Aero-L).
 aero_t *aero_new(int bit_rate, aero_acars_cb on_acars, aero_data_cb on_data, void *user);
+void aero_set_c_assign_cb(aero_t *a, aero_c_assign_cb cb);
 void aero_free(aero_t *a);
 // Aero-H+: interleaved I/Q soft symbols from the OQPSK demodulator.
 void aero_feed_symbols(aero_t *a, const float *iq, int n);

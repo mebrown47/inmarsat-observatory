@@ -39,16 +39,44 @@ add_custom_command(
 add_executable(inmarsat-rx
 	src/main.c src/channel.c src/dsp.c src/frontend.c src/psk.c src/msk.c src/fec.c
 	src/aero.c src/stdc.c src/apps.c src/out.c src/input_file.c src/input_live.c
-	src/plans.c src/events.c src/archive.c src/web.c src/scan.c src/cluster.c src/sha256.c src/content.c src/compat.c ${CMAKE_CURRENT_BINARY_DIR}/web_page.c
+	src/plans.c src/events.c src/archive.c src/web.c src/scan.c src/cluster.c src/sha256.c src/content.c src/voice_bus.c src/iq_tap.c src/compat.c ${CMAKE_CURRENT_BINARY_DIR}/web_page.c
 	${CMAKE_CURRENT_BINARY_DIR}/content_page.c)
 target_link_libraries(inmarsat-rx m Threads::Threads)
 
 # Run by tests/run_tests.sh; includes src/stdc.c itself.
 add_executable(test-stdc-split tests/test_stdc_split.c src/fec.c)
 target_link_libraries(test-stdc-split m)
+add_executable(test-aero-cassign tests/test_aero_cassign.c src/fec.c src/voice_bus.c src/out.c src/sha256.c src/compat.c)
+target_link_libraries(test-aero-cassign m Threads::Threads)
+
+option(BUILD_VOICE "Build aero-voice-rx voice sidecar" ON)
+if(BUILD_VOICE AND NOT WIN32)
+	add_custom_command(
+		OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/voice_page.c
+		COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_CURRENT_SOURCE_DIR}/src/voice/voice_page.html
+			-DOUT=${CMAKE_CURRENT_BINARY_DIR}/voice_page.c -DNAME=VOICE_PAGE -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+		DEPENDS src/voice/voice_page.html cmake/embed.cmake)
+	add_executable(aero-voice-rx
+		src/voice/voice_main.c src/voice/scheduler.c src/voice/c_demod.c src/voice/c_frame.c
+		src/voice/vocoder.c src/voice/clip_store.c src/voice/voice_web.c ${CMAKE_CURRENT_BINARY_DIR}/voice_page.c
+		src/dsp.c src/fec.c src/aero.c src/iq_tap.c src/out.c src/compat.c)
+	target_link_libraries(aero-voice-rx m Threads::Threads ${CMAKE_DL_LIBS})
+	add_executable(test-voice-stage2
+		tests/test_voice_stage2.c src/voice/scheduler.c src/voice/c_demod.c src/voice/c_frame.c
+		src/dsp.c src/fec.c src/aero.c src/iq_tap.c src/out.c src/compat.c)
+	target_link_libraries(test-voice-stage2 m Threads::Threads)
+	add_library(test-mock-vocoder MODULE tests/mock_vocoder.c)
+	target_link_libraries(test-mock-vocoder m)
+	add_executable(test-voice-stage3
+		tests/test_voice_stage3.c src/voice/vocoder.c src/voice/clip_store.c src/voice/voice_web.c
+		src/voice/scheduler.c ${CMAKE_CURRENT_BINARY_DIR}/voice_page.c src/out.c src/compat.c)
+	target_link_libraries(test-voice-stage3 m Threads::Threads ${CMAKE_DL_LIBS})
+	install(TARGETS aero-voice-rx RUNTIME DESTINATION bin)
+endif()
 if(WIN32)
 	# Windows (MSYS2 / MinGW-w64): Winsock and the system random generator.
 	target_link_libraries(inmarsat-rx ws2_32 bcrypt)
+	target_link_libraries(test-aero-cassign ws2_32 bcrypt)
 	# One self-contained .exe to hand to people without MSYS2: the MinGW runtime and pthreads linked
 	# in (optional libraries then need their static .a too).
 	option(STATIC "Link the Windows .exe statically" ON)

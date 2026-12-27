@@ -10,6 +10,7 @@
 #include "out.h"
 #include "sha256.h"
 #include "stdc.h"
+#include "voice_bus.h"
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -265,6 +266,36 @@ static void mobile_hash(unsigned mes, char out[11]) {
 	for (int i = 0; i < 5; i++) snprintf(out + 2 * i, 3, "%02x", h[i]);
 }
 
+// Domain-separated keyed hash of a 24-bit AES ID for voice call metadata and the voice control bus.
+static void aes_hash_id(uint32_t aes_id, char out[11]) {
+	unsigned char m[7] = {'a', 'e', 's', ':', (unsigned char)(aes_id >> 16), (unsigned char)(aes_id >> 8), (unsigned char)aes_id};
+	unsigned char h[32];
+	hmac_sha256(mobile_key, mobile_key_len, m, sizeof m, h);
+	for (int i = 0; i < 5; i++) snprintf(out + 2 * i, 3, "%02x", h[i]);
+}
+
+static void on_c_assign(const aero_c_assign_t *ca, void *user) {
+	channel_t *c = user;
+	learn_aircraft(c, ca->aes);
+	if (!mobile_key_len) return;  // Never emit voice call identifiers without a secret key.
+	char ah[11] = "";
+	aes_hash_id(ca->aes_id, ah);
+	demod_status_t d = c->msk ? msk_status(c->msk) : psk_status(c->psk);
+	int in_band = voice_bus_in_passband(ca->rx_freq_hz);
+	ev_c_assign_t ev = {
+		.t_ms = c->now, .freq_hz = ca->rx_freq_hz, .tx_freq_hz = ca->tx_freq_hz, .p_freq_hz = c->freq_hz,
+		.sat = c->sat, .p_svc = channel_kind_name(c->kind), .ges_id = ca->ges, .aes_hash = ah,
+		.su_type = ca->type, .octet6 = ca->octet6, .priority = ca->priority,
+		.rx_spotbeam = ca->rx_spotbeam, .tx_spotbeam = ca->tx_spotbeam, .in_passband = in_band,
+		.p_ch_offset_hz = d.offset_hz, .p_ch_snr_db = d.acquired ? d.snr_db : 0.0,
+	};
+	fprintf(stderr, "voice: %s GES %s -> %.4f MHz (%s, su 0x%02x oct6 0x%02x, prio %d, %s, p_off %+.1f Hz, aes %s)\n",
+		ev.sat, ev.ges_id, ev.freq_hz / 1e6, ev.rx_spotbeam ? "spot" : "global",
+		ev.su_type, ev.octet6, ev.priority, in_band ? "in-band" : "out-of-band", ev.p_ch_offset_hz, ev.aes_hash);
+	events_c_assign(&ev);
+	voice_bus_emit_assign(&ev);
+}
+
 // Each LES's TDM, as the signalling channel names it (LES list, announcements): told once per
 // satellite, LES and frequency, so a station can see where the messages to ships go out.
 static les_tdm_t les_tdms[128]; static int nles_tdms;
@@ -363,7 +394,10 @@ channel_t *channel_new(channel_kind_t kind, double freq_hz, const char *sat, int
 		c->aero = aero_new(aero_rate(kind), on_acars, on_aero_data, c);
 		break;
 	}
-	if (c->aero) aero_set_raw_blocks(c->aero, opts->raw_blocks);
+	if (c->aero) {
+		aero_set_raw_blocks(c->aero, opts->raw_blocks);
+		aero_set_c_assign_cb(c->aero, on_c_assign);
+	}
 	return c;
 }
 

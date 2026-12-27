@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Aero Voice Sidecar — Inmarsat Observatory (Local)</title>
+<style>
+  :root { --bg:#0e1217; --card:#161c24; --bd:#273140; --fg:#e5ebf3; --dim:#8c9bb0; --ok:#38c172; --warn:#f5a623; --err:#e55353; --acc:#4ea1ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:18px 22px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui,-apple-system,sans-serif; }
+  h1 { margin:0 0 4px; font-size:20px; }
+  .sub { color:var(--dim); font-size:12px; margin-bottom:16px; }
+  .bar { display:flex; flex-wrap:wrap; align-items:center; gap:14px; padding:10px 14px; background:var(--card); border:1px solid var(--bd); border-radius:8px; margin-bottom:16px; font-size:13px; }
+  .bar-actions { margin-left:auto; display:flex; gap:8px; align-items:center; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(290px,1fr)); gap:12px; margin-bottom:18px; }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:8px; padding:12px 14px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; letter-spacing:.03em; }
+  .IDLE { background:#232c38; color:var(--dim); }
+  .ACQUIRING { background:#3b2d12; color:var(--warn); }
+  .LOCKED { background:#123824; color:var(--ok); }
+  .HOLDOVER { background:#382610; color:var(--warn); }
+  .PREEMPTING,.RELEASING { background:#3a1919; color:var(--err); }
+  .kv { display:grid; grid-template-columns:1fr 1fr; gap:4px 10px; font-size:12px; color:var(--dim); }
+  .kv b { color:var(--fg); font-weight:500; }
+  button { background:#1e2938; color:var(--fg); border:1px solid var(--bd); border-radius:6px; padding:4px 10px; cursor:pointer; font-size:12px; }
+  button.on { background:#19442d; border-color:var(--ok); color:#b8f5cf; }
+  button.paused { background:#3b2d12; border-color:var(--warn); color:#f7cf86; }
+  h2 { margin:18px 0 8px; font-size:15px; display:flex; align-items:center; gap:10px; }
+  h2 small { color:var(--dim); font-weight:400; font-size:12px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--bd); border-radius:8px; overflow:hidden; font-size:12px; margin-bottom:16px; }
+  th,td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--bd); vertical-align:middle; }
+  th { color:var(--dim); font-weight:600; }
+  code { font-family:ui-monospace,SFMono-Regular,monospace; font-size:11.5px; }
+  a { color:var(--acc); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  audio { height:28px; width:230px; vertical-align:middle; }
+</style>
+</head>
+<body>
+  <h1>Aero C-Channel Voice Monitor</h1>
+  <div class="sub">L-band forward link (ground-to-air) only &middot; Localhost only (127.0.0.1)</div>
+  <div class="bar" id="bar">Loading&hellip;</div>
+  <div class="grid" id="workers"></div>
+  <div id="clips-section" style="display:none">
+    <h2>Saved Clips <small id="clips-meta"></small></h2>
+    <table>
+      <thead><tr><th>Time (UTC)</th><th>Sat / GES</th><th>Freq</th><th>AES Hash</th><th>Dur</th><th>SNR / BER</th><th>Playback</th><th>Download</th></tr></thead>
+      <tbody id="clips"></tbody>
+    </table>
+  </div>
+  <h2>Recent Events</h2>
+  <table>
+    <thead><tr><th>Time (UTC)</th><th>Type</th><th>Sat</th><th>Worker / Call</th><th>Details</th></tr></thead>
+    <tbody id="events"></tbody>
+  </table>
+<script>
+let audioCtx = null, listeningSlot = -1, autoListen = false, seq = 0, playAt = 0, timer = null, pulling = false;
+let lastClipsKey = null;
+function esc(v) { return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function fmtTime(ms) { return ms ? new Date(ms).toISOString().slice(11,19) : '-'; }
+function fmtStamp(ms) { return ms ? new Date(ms).toISOString().slice(5,19).replace('T',' ') : '-'; }
+function startListen(slot) {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 8000 });
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  listeningSlot = slot; seq = 0; playAt = 0;
+  if (!timer) timer = setInterval(pullAudio, 80);
+}
+function stopListen() { listeningSlot = -1; clearInterval(timer); timer = null; playAt = 0; }
+function toggleListen(slot) {
+  if (listeningSlot === slot) stopListen(); else startListen(slot);
+  renderLast();
+}
+function toggleAutoListen() {
+  autoListen = !autoListen;
+  if (autoListen) {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 8000 });
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    maybeAutoListen();
+  }
+  renderLast();
+}
+function maybeAutoListen() {
+  if (!autoListen || !lastState) return;
+  const cur = lastState.workers.find(w => w.slot === listeningSlot);
+  if (cur && (cur.state === 'LOCKED' || cur.state === 'HOLDOVER')) return;
+  const locked = lastState.workers.find(w => w.state === 'LOCKED');
+  if (locked) startListen(locked.slot);
+}
+async function toggleSave() {
+  if (!lastState || !lastState.save_enabled) return;
+  const next = lastState.recording ? 0 : 1;
+  try {
+    const r = await fetch(`/api/save?on=${next}`, { method: 'POST' });
+    if (r.ok) { const j = await r.json(); lastState.recording = j.recording; renderLast(); }
+  } catch (e) {}
+}
+async function pullAudio() {
+  if (listeningSlot < 0 || !audioCtx || pulling) return;
+  pulling = true;
+  const slot = listeningSlot;
+  try {
+    const r = await fetch(`/api/audio?slot=${slot}&after=${seq}`);
+    if (slot !== listeningSlot) return;
+    const ns = r.headers.get('X-Next-Seq');
+    if (ns) seq = parseInt(ns, 10) || seq;
+    if (r.status !== 200) return;
+    const buf = await r.arrayBuffer();
+    if (!buf.byteLength || slot !== listeningSlot) return;
+    const i16 = new Int16Array(buf);
+    const ab = audioCtx.createBuffer(1, i16.length, 8000);
+    const ch = ab.getChannelData(0);
+    for (let i = 0; i < i16.length; i++) ch[i] = i16[i] / 32768.0;
+    const src = audioCtx.createBufferSource();
+    src.buffer = ab; src.connect(audioCtx.destination);
+    const now = audioCtx.currentTime;
+    // C-channel superframes arrive in 0.5 s bursts; keep >=180 ms jitter margin and allow up to 1.8 s queued.
+    if (playAt < now + 0.02 || playAt > now + 1.8) playAt = now + 0.18;
+    src.start(playAt); playAt += ab.duration;
+  } catch (e) {} finally {
+    pulling = false;
+  }
+}
+let lastState = null;
+function renderClips(s) {
+  const sec = document.getElementById('clips-section');
+  const clips = s.clips || [];
+  if (!s.save_enabled && !clips.length) { sec.style.display = 'none'; return; }
+  sec.style.display = '';
+  document.getElementById('clips-meta').textContent =
+    `(${clips.length}${s.save_dir ? ' · ' + s.save_dir : ''})`;
+  const key = clips.map(c => `${c.file}:${c.duration_s}`).join('|');
+  if (key === lastClipsKey) return;
+  lastClipsKey = key;
+  const tbody = document.getElementById('clips');
+  if (!clips.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="color:var(--dim)">No saved clips yet — clips save automatically when a locked call finishes.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = clips.map(c => {
+    const f = c.freq_hz ? (c.freq_hz / 1e6).toFixed(4) + ' MHz' : '-';
+    const snr = c.c_ch_snr_db != null ? `${c.c_ch_snr_db.toFixed(1)} dB / ${((c.ber_est||0)*100).toFixed(1)}%` : '-';
+    const url = `/api/clip/${encodeURIComponent(c.file)}`;
+    return `<tr>
+      <td>${fmtStamp(c.ts_ms)}</td>
+      <td>${esc(c.sat || '-')} / ${esc(c.ges_id || '-')}</td>
+      <td>${f}</td>
+      <td><code>${esc(c.aes_hash || '-')}</code></td>
+      <td>${(c.duration_s || 0).toFixed(1)} s</td>
+      <td>${snr}</td>
+      <td><audio controls preload="none" src="${url}"></audio></td>
+      <td><a href="${url}?download=1" download="${esc(c.file)}">WAV</a></td>
+    </tr>`;
+  }).join('');
+}
+function renderLast() {
+  if (!lastState) return;
+  const s = lastState;
+  maybeAutoListen();
+  const saveBtn = s.save_enabled
+    ? `<button class="${s.recording ? 'on' : 'paused'}" onclick="toggleSave()">Save WAV: ${s.recording ? 'ON' : 'PAUSED'}</button>`
+    : `<span style="color:var(--dim);font-size:12px">Save WAV: off</span>`;
+  document.getElementById('bar').innerHTML =
+    `<span><b>Vocoder:</b> ${esc(s.vocoder)}</span>` +
+    `<span><b>IQ Tap:</b> ${s.tap_ok ? 'connected' : 'waiting'} (<code>${esc(s.tap || '-')}</code>)</span>` +
+    `<span><b>Workers:</b> ${s.workers.length}</span>` +
+    `<span class="bar-actions"><button class="${autoListen ? 'on' : ''}" onclick="toggleAutoListen()">Auto-listen: ${autoListen ? 'ON' : 'off'}</button>${saveBtn}</span>`;
+  document.getElementById('workers').innerHTML = s.workers.map(w => {
+    const f = w.freq_hz ? (w.freq_hz / 1e6).toFixed(4) + ' MHz' : 'idle';
+    const on = listeningSlot === w.slot;
+    return `<div class="card">
+      <div class="row"><strong>${esc(w.id)}</strong><span class="pill ${esc(w.state)}">${esc(w.state)}</span></div>
+      <div class="kv">
+        <span>Freq: <b>${f}</b></span><span>Sat / GES: <b>${esc(w.sat || '-')} / ${esc(w.ges_id || '-')}</b></span>
+        <span>AES Hash: <b><code>${esc(w.aes_hash || '-')}</code></b></span><span>Prio / VOX: <b>${w.priority} / ${w.vox_active ? 'ON' : 'off'}</b></span>
+        <span>SNR / BER: <b>${w.c_ch_snr_db.toFixed(1)} dB / ${(w.ber_est*100).toFixed(1)}%</b></span><span>Frames / SUs: <b>${w.voice_frames} / ${w.su_ok}</b></span>
+      </div>
+      <div class="row" style="margin-top:10px;margin-bottom:0">
+        <code style="color:var(--dim)">${esc(w.call_id || '')}</code>
+        <button class="${on ? 'on' : ''}" onclick="toggleListen(${w.slot})">${on ? 'Mute' : 'Listen'}</button>
+      </div>
+    </div>`;
+  }).join('');
+  renderClips(s);
+  document.getElementById('events').innerHTML = s.events.map(e => {
+    const det = e.type === 'voice_preempt'
+      ? `evicted ${esc(e.evicted_call_id)} -> ${esc(e.new_call_id)} (${esc(e.reason)})`
+      : e.type === 'voice_subband_su'
+      ? `SU ${esc(e.su_type)} teardown=${e.teardown} <code>${esc(e.hex)}</code>`
+      : `${esc(e.state)} ${(e.freq_hz/1e6).toFixed(4)} MHz frames=${e.voice_frames} su=${e.su_ok} reason=${esc(e.drop_reason || '-')}`;
+    return `<tr><td>${fmtTime(e.ts_ms)}</td><td>${esc(e.type)}</td><td>${esc(e.sat || '-')}</td><td><code>${esc(e.worker_id || e.call_id || '-')}</code></td><td>${det}</td></tr>`;
+  }).join('');
+}
+async function poll() {
+  try { lastState = await (await fetch('/api/state')).json(); renderLast(); } catch (e) {}
+}
+poll(); setInterval(poll, 1000);
+</script>
+</body>
+</html>

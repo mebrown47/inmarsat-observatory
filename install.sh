@@ -46,6 +46,7 @@ ARCHIVE_DIR="$DATA_DIR/archive"
 DB_PATH="$DATA_DIR/observatory.db"
 UNIT_DIR=/etc/systemd/system
 RX_UNIT="$UNIT_DIR/inmarsat-rx.service"
+VOICE_UNIT="$UNIT_DIR/aero-voice-rx.service"
 OBS_UNIT="$UNIT_DIR/inmarsat-observatory.service"
 ROLLUP_UNIT="$UNIT_DIR/inmarsat-rollup.service"
 ROLLUP_TIMER="$UNIT_DIR/inmarsat-rollup.timer"
@@ -110,8 +111,8 @@ ok "user: $RUN_USER   arch: $(uname -m)   $(. /etc/os-release 2>/dev/null; echo 
 # ---- uninstall --------------------------------------------------------------
 if [ "$MODE" = uninstall ]; then
   info "Removing services and program files"
-  as_root systemctl disable --now inmarsat-rx.service inmarsat-observatory.service inmarsat-rollup.timer 2>/dev/null || true
-  as_root rm -f "$RX_UNIT" "$OBS_UNIT" "$ROLLUP_UNIT" "$ROLLUP_TIMER" /usr/local/bin/inmarsat-rx
+  as_root systemctl disable --now inmarsat-rx.service aero-voice-rx.service inmarsat-observatory.service inmarsat-rollup.timer 2>/dev/null || true
+  as_root rm -f "$RX_UNIT" "$VOICE_UNIT" "$OBS_UNIT" "$ROLLUP_UNIT" "$ROLLUP_TIMER" /usr/local/bin/inmarsat-rx /usr/local/bin/aero-voice-rx
   as_root rm -rf "$PREFIX"
   as_root systemctl daemon-reload
   ok "removed. Kept: $CONF and $DATA_DIR (delete by hand for a clean slate)"
@@ -301,10 +302,25 @@ RX_ARGS="$RX_ARGS"
 # Live page port, and Observatory dashboard port.
 WEB_PORT="$WEB_PORT"
 OBS_PORT="$OBS_PORT"
+
+# Optional Classic Aero 8.4k C-channel voice sidecar (aero-voice-rx; off by default).
+# Set VOICE_ENABLE="yes" and re-run ./install.sh to enable; local monitor binds 127.0.0.1 only.
+VOICE_ENABLE="${VOICE_ENABLE:-no}"
+VOICE_WORKERS="${VOICE_WORKERS:-4}"
+VOICE_UDP="${VOICE_UDP:-127.0.0.1:8896}"
+VOICE_TAP="${VOICE_TAP:-/dev/shm/inmarsat-voice.tap}"
+VOICE_WEB_PORT="${VOICE_WEB_PORT:-8895}"
+VOICE_VOCODER="${VOICE_VOCODER:-}"
+VOICE_SAVE_CLIPS="${VOICE_SAVE_CLIPS:-}"
+VOICE_CLIP_TTL_HOURS="${VOICE_CLIP_TTL_HOURS:-24}"
+VOICE_CLIP_MAX_MB="${VOICE_CLIP_MAX_MB:-256}"
 EOF
   ok "wrote $CONF"
 fi
 : "${WEB_PORT:=8892}" "${OBS_PORT:=8893}" "${RUN_USER:=$(id -un)}"
+: "${VOICE_ENABLE:=no}" "${VOICE_WORKERS:=4}" "${VOICE_UDP:=127.0.0.1:8896}"
+: "${VOICE_TAP:=/dev/shm/inmarsat-voice.tap}" "${VOICE_WEB_PORT:=8895}" "${VOICE_VOCODER:=}"
+: "${VOICE_SAVE_CLIPS:=}" "${VOICE_CLIP_TTL_HOURS:=24}" "${VOICE_CLIP_MAX_MB:=256}"
 
 # One SDR serves one program: say so if another receiver holds it.
 case " $RX_ARGS " in
@@ -321,6 +337,7 @@ info "Installing program files to $PREFIX"
 STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/bin" "$STAGE/observatory"
 cp "$BIN" "$STAGE/bin/"
+[ -x "$BUILD_DIR/aero-voice-rx" ] && cp "$BUILD_DIR/aero-voice-rx" "$STAGE/bin/"
 cp "$REPO_ROOT"/observatory/*.py "$STAGE/observatory/"
 git -C "$REPO_ROOT" describe --always --dirty --tags > "$STAGE/VERSION" 2>/dev/null || echo unknown > "$STAGE/VERSION"
 # Swap the whole tree in by rename, so the services never see half a copy.
@@ -331,6 +348,7 @@ if [ "$DRY_RUN" -eq 1 ] || [ -d "$PREFIX" ]; then as_root mv "$PREFIX" "$PREFIX.
 as_root mv "$PREFIX.new" "$PREFIX"
 as_root rm -rf "$PREFIX.old"
 as_root ln -sf "$PREFIX/bin/inmarsat-rx" /usr/local/bin/inmarsat-rx
+[ -x "$BUILD_DIR/aero-voice-rx" ] && as_root ln -sf "$PREFIX/bin/aero-voice-rx" /usr/local/bin/aero-voice-rx
 ok "version $(cat "$STAGE/VERSION")"
 as_root mkdir -p "$ARCHIVE_DIR"
 as_root chown -R "$RUN_USER:" "$DATA_DIR"
@@ -338,7 +356,7 @@ ok "data in $DATA_DIR"
 
 # ---- services ---------------------------------------------------------------
 info "Services"
-for u in "$RX_UNIT" "$OBS_UNIT" "$ROLLUP_UNIT" "$ROLLUP_TIMER"; do
+for u in "$RX_UNIT" "$VOICE_UNIT" "$OBS_UNIT" "$ROLLUP_UNIT" "$ROLLUP_TIMER"; do
   if [ -f "$u" ] && ! head -1 "$u" | grep -qF "$MARKER"; then
     BAKU="$DATA_DIR/$(basename "$u").$(date +%Y%m%d-%H%M%S)"
     as_root cp "$u" "$BAKU"
@@ -348,6 +366,10 @@ done
 GROUPS_LINE=""
 getent group plugdev >/dev/null 2>&1 && GROUPS_LINE="SupplementaryGroups=plugdev"
 PY="$(command -v python3)"
+VOICE_RX_FLAGS=""
+if [ "$VOICE_ENABLE" = "yes" ]; then
+  VOICE_RX_FLAGS="--voice-udp $VOICE_UDP --voice-tap $VOICE_TAP"
+fi
 root_write "$RX_UNIT" 0644 <<EOF
 $MARKER — don't edit; change $CONF instead.
 [Unit]
@@ -361,7 +383,30 @@ User=$RUN_USER
 $GROUPS_LINE
 EnvironmentFile=$CONF
 WorkingDirectory=$DATA_DIR
-ExecStart=$PREFIX/bin/inmarsat-rx \$RX_ARGS -q --web \${WEB_PORT} --observatory-port \${OBS_PORT} --archive $ARCHIVE_DIR --stats 600
+ExecStart=$PREFIX/bin/inmarsat-rx \$RX_ARGS $VOICE_RX_FLAGS -q --web \${WEB_PORT} --observatory-port \${OBS_PORT} --archive $ARCHIVE_DIR --stats 600
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+VOCODER_FLAG=""
+[ -n "$VOICE_VOCODER" ] && VOCODER_FLAG="--vocoder $VOICE_VOCODER"
+CLIPS_FLAGS=""
+[ -n "$VOICE_SAVE_CLIPS" ] && CLIPS_FLAGS="--save-clips $VOICE_SAVE_CLIPS --clip-ttl-hours $VOICE_CLIP_TTL_HOURS --clip-max-mb $VOICE_CLIP_MAX_MB"
+root_write "$VOICE_UNIT" 0644 <<EOF
+$MARKER — don't edit; change $CONF instead.
+[Unit]
+Description=inmarsat-observatory Aero voice sidecar (aero-voice-rx, 127.0.0.1:$VOICE_WEB_PORT)
+After=inmarsat-rx.service
+Wants=inmarsat-rx.service
+
+[Service]
+Type=simple
+User=$RUN_USER
+EnvironmentFile=$CONF
+WorkingDirectory=$DATA_DIR
+ExecStart=$PREFIX/bin/aero-voice-rx --udp $VOICE_UDP --tap $VOICE_TAP --workers $VOICE_WORKERS --web $VOICE_WEB_PORT $VOCODER_FLAG $CLIPS_FLAGS --archive $ARCHIVE_DIR --stats 600 -q
 Restart=always
 RestartSec=10
 
@@ -422,6 +467,13 @@ else
   ok "the rollup timer will build the database once the receiver has archived something"
 fi
 as_root systemctl restart inmarsat-observatory.service inmarsat-rollup.timer
+if [ "$VOICE_ENABLE" = "yes" ] && [ -x "$BUILD_DIR/aero-voice-rx" ]; then
+  as_root systemctl enable aero-voice-rx.service
+  as_root systemctl restart aero-voice-rx.service
+  ok "aero-voice-rx sidecar enabled and started (http://127.0.0.1:$VOICE_WEB_PORT/)"
+else
+  as_root systemctl disable --now aero-voice-rx.service 2>/dev/null || true
+fi
 ok "Observatory and rollup timer enabled and (re)started"
 
 # ---- health -----------------------------------------------------------------

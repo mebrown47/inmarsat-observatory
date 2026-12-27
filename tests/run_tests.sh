@@ -45,6 +45,27 @@ fi
 
 # STD-C packets split across two frames (no recording here has one, so they are made up).
 check "STD-C broadcast split across frames comes out whole" "'$BUILD/test-stdc-split'"
+# Aero P-channel C-channel assignment SUs + inmarsat.voice.v1 UDP & privacy invariants.
+check "Aero C-channel assignment SUs, voice_bus UDP and privacy" "'$BUILD/test-aero-cassign'"
+if [ -x "$BUILD/test-voice-stage2" ]; then
+  check "Voice sidecar FSM, 8.4k C-frame codec, and lock-free IQ tap" "'$BUILD/test-voice-stage2'"
+fi
+if [ -x "$BUILD/test-voice-stage3" ]; then
+  MOCK_SO="$(ls "$BUILD"/libtest-mock-vocoder.* 2>/dev/null | head -1)"
+  check "Voice vocoder dlopen ABI, PLC, and 127.0.0.1 live monitor" "'$BUILD/test-voice-stage3' '$MOCK_SO' 2>/dev/null"
+fi
+if [ -x "$BUILD/aero-voice-rx" ]; then
+  # Crash-isolation test: SIGKILL aero-voice-rx while attached to inmarsat-rx's tap & UDP bus.
+  "$BUILD/aero-voice-rx" --udp 127.0.0.1:18896 --tap "$TMP/voice.tap" --workers 2 --web 0 -q >/dev/null 2>&1 &
+  VPID=$!
+  "$BIN" -i "$DATA" $CH --voice-udp 127.0.0.1:18896 --voice-tap "$TMP/voice.tap" --stats 0 > "$TMP/iso.jsonl" 2>/dev/null &
+  RPID=$!
+  kill -9 "$VPID" 2>/dev/null || true
+  wait "$VPID" 2>/dev/null || true
+  wait "$RPID"
+  RRC=$?
+  check "SIGKILL aero-voice-rx leaves inmarsat-rx ACARS intact" "[ $RRC -eq 0 ] && cmp -s <(sed 's/\"firstSeen\":[0-9]*,\"lastSeen\":[0-9]*,//' '$TMP/out.jsonl' | sort) <(sed 's/\"firstSeen\":[0-9]*,\"lastSeen\":[0-9]*,//' '$TMP/iso.jsonl' | sort)"
+fi
 
 # The loops act sample by sample, so how the input is blocked changes nothing.
 # (Record times follow the read a message completes in, so compare the messages themselves; and
@@ -64,12 +85,20 @@ check "--scan finds and keeps both carriers" "[ \$(grep -c 'is aerol600' '$TMP/s
 # Archive -> rollup -> dashboard data.
 "$BIN" -i "$DATA" $CH --stats 0 -q --archive "$TMP/archive" 2>/dev/null
 check "archive written" "ls '$TMP/archive'/inmarsat-2026100*.jsonl >/dev/null 2>&1"
+# Append one synthetic Stage 1 cassign event and Stage 3 voice archive to verify rollup.py ingests both cleanly.
+printf '{"e":"cassign","t":1791000000000,"freq":1546840000,"tx_freq":1648340000,"p_freq":1545060000,"sat":"i4f3","svc":"aerol600","ges":"24","aes_hash":"a1b2c3d4e5","su":"20","oct6":"12","prio":2,"rx_spot":1,"tx_spot":1,"p_off":120.5,"p_snr":11.4,"in_band":1}\n' \
+  >> "$(ls "$TMP/archive"/inmarsat-2026100*.jsonl | head -1)"
+cat > "$TMP/archive/inmarsat-voice-20261004.jsonl" <<'VEOF'
+{"schema":"inmarsat.voice.v1","type":"voice_worker_state","ts_ms":1791000010000,"seq":4,"sat":"i4f3","worker_id":"vw-0","call_id":"v-00001-a1b2c3d4e5","aes_hash":"a1b2c3d4e5","state":"RELEASING","prev_state":"LOCKED","freq_hz":1546840000,"c_ch_snr_db":9.4,"ber_est":0.0120,"vox_active":false,"voice_frames":48,"concealed_frames":1,"su_ok":6,"lease_remaining_ms":0,"drop_reason":"c_ch_teardown"}
+{"schema":"inmarsat.voice.v1","type":"voice_preempt","ts_ms":1791000012000,"seq":5,"sat":"i4f3","worker_id":"vw-1","evicted_call_id":"v-00002-1122334455","new_call_id":"v-00003-a1b2c3d4e5","reason":"higher_priority","evicted_c_ch_snr_db":5.1,"evicted_priority":0,"new_priority":2}
+{"schema":"inmarsat.voice.v1","type":"voice_subband_su","ts_ms":1791000015000,"sat":"i4f3","call_id":"v-00001-a1b2c3d4e5","aes_hash":"a1b2c3d4e5","su_type":"0x16","teardown":false,"hex":"160000000000000000000000"}
+VEOF
 python3 "$HERE/../observatory/rollup.py" --archive "$TMP/archive" --db "$TMP/obs.db" > "$TMP/rollup.txt" 2>&1
 check "rollup runs" "grep -q 'new events' '$TMP/rollup.txt'"
 python3 - "$HERE/../observatory" "$TMP/obs.db" > "$TMP/views.txt" 2>&1 <<'EOF'
-import sys
+import sqlite3, sys
 sys.path.insert(0, sys.argv[1])
-import overview_view, aviation_view, maritime_view
+import overview_view, aviation_view, maritime_view, search, search_view
 o = overview_view.build_overview(sys.argv[2], "0", None)
 a = aviation_view.build_aviation(sys.argv[2], "0", None, "C051E6")
 m = maritime_view.build_maritime(sys.argv[2], "0", None)
@@ -77,6 +106,30 @@ assert "error" not in o and "error" not in a and "error" not in m, (o.get("error
 assert o["kinds"]["acars"] == 3 and o["kinds"]["ack"] == 2, o["kinds"]
 assert len(o["sats"]) == 1 and len(o["sats"][0]["channels"]) == 2, o["sats"]
 assert any(h["reg"] == "C-GFAJ" for h in a["history"]), a["history"]
+# Search backend + literal LIKE escaping + CSV export + EGC mode.
+s_all = search.build_search(sys.argv[2], {})
+assert s_all["total"] == 3 and len(s_all["rows"]) == 3, s_all
+s_hb = search.build_search(sys.argv[2], {"hb": ["1"]})
+assert s_hb["total"] == 5, s_hb
+s_txt = search.build_search(sys.argv[2], {"q": ["MUDKA"]})
+assert s_txt["total"] == 1 and s_txt["rows"][0]["reg"] == "PT-TME", s_txt
+s_lit = search.build_search(sys.argv[2], {"q": ["%"]})
+assert s_lit["total"] == 0, s_lit
+s_ac = search.build_search(sys.argv[2], {"ac": ["C051E6"]})
+assert s_ac["total"] >= 1 and all(r["aes"] == "C051E6" for r in s_ac["rows"]), s_ac
+s_egc = search.build_search(sys.argv[2], {"kind": ["egc"]})
+assert s_egc["mode"] == "egc" and "error" not in s_egc, s_egc
+csv_out = search.search_csv(sys.argv[2], {"q": ["MUDKA"]})
+assert "PT-TME" in csv_out and csv_out.startswith("time_utc,"), csv_out
+assert "/api/search" in search_view.SEARCH_PAGE
+con = sqlite3.connect(sys.argv[2])
+row = con.execute("SELECT sat, freq, ges, aes_hash, prio, in_band FROM c_assignments").fetchone()
+assert row == ("i4f3", 1546840000, "24", "a1b2c3d4e5", 2, 1), row
+vc = con.execute("SELECT sat, call_id, aes_hash, voice_frames, drop_reason FROM voice_calls").fetchone()
+assert vc == ("i4f3", "v-00001-a1b2c3d4e5", "a1b2c3d4e5", 48, "c_ch_teardown"), vc
+ve = con.execute("SELECT COUNT(*) FROM voice_events").fetchone()[0]
+assert ve == 2, ve
+con.close()
 print("views ok")
 EOF
 check "Overview, Aviation and Maritime data" "grep -q 'views ok' '$TMP/views.txt'"

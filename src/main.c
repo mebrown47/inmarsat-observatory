@@ -12,10 +12,13 @@
 #include "compat.h"
 #include "cluster.h"
 #include "content.h"
+#include "demod.h"
 #include "input.h"
+#include "iq_tap.h"
 #include "out.h"
 #include "plans.h"
 #include "scan.h"
+#include "voice_bus.h"
 #include "web.h"
 #include <getopt.h>
 #include <math.h>
@@ -93,6 +96,8 @@ static void usage(FILE *f) {
 		"      --content-port PORT  its port (default 8894)\n"
 		"      --mobile-key FILE  secret key for hashing ships' mobile numbers in STD-C metadata (default\n"
 		"                       ~/.config/inmarsat-rx/mobile.key, made on first use; keep it out of shared archives)\n"
+		"      --voice-udp HOST:PORT  emit inmarsat.voice.v1 C-channel assignments over UDP (for aero-voice-rx)\n"
+		"      --voice-tap PATH  expose narrowband lock-free IQ tap SHM file for aero-voice-rx\n"
 		"      --station NAME   this receiver's name, in the records and on the live page (also --station-id)\n"
 		"      --no-clusters    give every channel its own full-rate first stage (for comparison)\n"
 		"      --block N        frames per read (default about 50 ms, at most 65536; results do not depend on it)\n"
@@ -122,8 +127,16 @@ typedef struct {
 } slot_t;
 
 typedef struct {
+	int active, cl;
+	uint32_t gen;
+	double freq_hz;
+	frontend_t *fe;
+} tap_slot_state_t;
+
+typedef struct {
 	slot_t *slots; int nchannels, nthreads;
 	cluster_t *clusters; int nclusters;
+	iq_tap_producer_t *tap; tap_slot_state_t *taps;
 	pthread_barrier_t start, mid, done;
 	const float *iq; int n; double now_ms; int quit;
 } pool_t;
@@ -134,12 +147,21 @@ static void *worker(void *arg) {
 	for (;;) {
 		pthread_barrier_wait(&p->start);
 		if (p->quit) return NULL;
-		// First the clusters narrow the block, then every channel works on its cluster's output.
+		// First the clusters narrow the block, then every channel and active voice tap works on its cluster's output.
 		for (int i = w->index; i < p->nclusters; i += p->nthreads) cluster_process(&p->clusters[i], p->iq, p->n);
 		pthread_barrier_wait(&p->mid);
 		for (int i = w->index; i < p->nchannels; i += p->nthreads) {
 			const cluster_t *c = &p->clusters[p->slots[i].cl];
 			channel_process(p->slots[i].ch, c->out, c->n, p->now_ms);
+		}
+		if (p->tap) {
+			for (int i = w->index; i < IQ_TAP_MAX_SLOTS; i += p->nthreads) {
+				if (!p->taps[i].active || !p->taps[i].fe) continue;
+				const cluster_t *c = &p->clusters[p->taps[i].cl];
+				const float *out;
+				int m = frontend_process(p->taps[i].fe, c->out, c->n, &out);
+				if (m > 0) iq_tap_producer_push(p->tap, i, p->taps[i].gen, p->now_ms, out, m);
+			}
 		}
 		pthread_barrier_wait(&p->done);
 	}
@@ -235,14 +257,16 @@ static channel_t *make_channel(slot_t *s, int kind, double freq, const char *sat
 	return channel_new(kind, freq, sat, found, c->center, c->rate, opts);
 }
 
-static void clusters_gc(slot_t *slots, int nslots) {
+static void clusters_gc(slot_t *slots, int nslots, tap_slot_state_t *taps) {
 	for (int i = 0; i < nclusters;) {
 		int used = 0;
 		for (int k = 0; k < nslots; k++) used |= slots[k].cl == i;
+		for (int k = 0; taps && k < IQ_TAP_MAX_SLOTS; k++) used |= (taps[k].active && taps[k].cl == i);
 		if (used) { i++; continue; }
 		cluster_free(&clusters[i]);
 		clusters[i] = clusters[--nclusters];
 		for (int k = 0; k < nslots; k++) if (slots[k].cl == nclusters) slots[k].cl = i;
+		for (int k = 0; taps && k < IQ_TAP_MAX_SLOTS; k++) if (taps[k].active && taps[k].cl == nclusters) taps[k].cl = i;
 	}
 }
 
@@ -294,7 +318,7 @@ static long trial_frames(int kind) { return kind == CH_STDC ? 2 : 3; }
 int main(int argc, char **argv) {
 	if (sock_init()) { fprintf(stderr, "inmarsat-rx: cannot start Winsock\n"); return 1; }
 	const char *input = "-", *station = NULL, *gain = NULL, *plan = NULL, *sat_default = NULL;
-	const char *archive_dir = NULL, *mobile_key_path = NULL, *content_dir = NULL;
+	const char *archive_dir = NULL, *mobile_key_path = NULL, *content_dir = NULL, *voice_udp = NULL, *voice_tap_path = NULL;
 	int content_port = 8894;
 	int bias = 0, amp = 0, scan = 0, web_port = 0, obs_port = 8893; double ppm = 0, scan_period = 30;
 	int format = -1, quiet = 0, threads = 0, block = 0;
@@ -303,7 +327,7 @@ int main(int argc, char **argv) {
 	spec_t specs[MAX_CHANNELS]; int nspecs = 0;
 	enum { OPT_HIDE_ACKS = 256, OPT_START, OPT_BLOCKS, OPT_DATA, OPT_BULLETINS, OPT_STATION, OPT_STATS, OPT_BLOCK, OPT_AMP,
 		OPT_PLAN, OPT_PLANS, OPT_SAT, OPT_SCAN, OPT_SCAN_PERIOD, OPT_ARCHIVE, OPT_WEB, OPT_OBS_PORT, OPT_NO_CLUSTERS,
-		OPT_MOBILE_KEY, OPT_CONTENT, OPT_CONTENT_PORT };
+		OPT_MOBILE_KEY, OPT_CONTENT, OPT_CONTENT_PORT, OPT_VOICE_UDP, OPT_VOICE_TAP };
 	static const struct option longopts[] = {
 		{"input", required_argument, 0, 'i'}, {"format", required_argument, 0, 'f'},
 		{"rate", required_argument, 0, 's'}, {"center", required_argument, 0, 'F'},
@@ -319,7 +343,9 @@ int main(int argc, char **argv) {
 		{"archive", required_argument, 0, OPT_ARCHIVE}, {"web", required_argument, 0, OPT_WEB},
 		{"observatory-port", required_argument, 0, OPT_OBS_PORT}, {"no-clusters", no_argument, 0, OPT_NO_CLUSTERS},
 		{"mobile-key", required_argument, 0, OPT_MOBILE_KEY}, {"stdc-content", required_argument, 0, OPT_CONTENT},
-		{"content-port", required_argument, 0, OPT_CONTENT_PORT}, {"help", no_argument, 0, 'h'}, {0, 0, 0, 0}};
+		{"content-port", required_argument, 0, OPT_CONTENT_PORT}, {"voice-udp", required_argument, 0, OPT_VOICE_UDP},
+		{"voice-tap", required_argument, 0, OPT_VOICE_TAP},
+		{"help", no_argument, 0, 'h'}, {0, 0, 0, 0}};
 	int c;
 	while ((c = getopt_long(argc, argv, "i:f:s:F:c:u:qt:g:bp:h", longopts, NULL)) != -1) {
 		switch (c) {
@@ -374,6 +400,8 @@ int main(int argc, char **argv) {
 		case OPT_MOBILE_KEY: mobile_key_path = optarg; break;
 		case OPT_CONTENT: content_dir = optarg; break;
 		case OPT_CONTENT_PORT: content_port = atoi(optarg); break;
+		case OPT_VOICE_UDP: voice_udp = optarg; break;
+		case OPT_VOICE_TAP: voice_tap_path = optarg; break;
 		case 'h': usage(stdout); return 0;
 		default: usage(stderr); return 2;
 		}
@@ -439,6 +467,7 @@ int main(int argc, char **argv) {
 	if (!block) block = (int)fmin(65536, fmax(1024, in->rate / 20));
 	if (out_init(!quiet)) return 1;
 	load_mobile_key(mobile_key_path);
+	if (voice_udp && voice_bus_open(voice_udp)) return 1;
 	if (content_dir) { if (content_start(content_dir, content_port)) return 1; opts.content = 1; }
 	if (archive_dir && archive_open(archive_dir)) return 1;
 	if (web_port && web_start(web_port, station, obs_port)) return 1;
@@ -449,6 +478,13 @@ int main(int argc, char **argv) {
 	slot_t slots[MAX_CHANNELS] = {0}; int nslots = 0, skipped = 0;
 	// Keep channels clear of the band edge, where the SDR's own filter rolls off.
 	const double usable = in->rate / 2 - fmin(5000, 0.15 * in->rate);
+	voice_bus_set_band(in->center_hz, usable);
+	iq_tap_producer_t *voice_tap = NULL;
+	tap_slot_state_t tap_slots[IQ_TAP_MAX_SLOTS] = {0};
+	if (voice_tap_path) {
+		voice_tap = iq_tap_producer_open(voice_tap_path, in->center_hz, in->rate, usable);
+		if (!voice_tap) return 1;
+	}
 	// Clusters for the channels given at the start; --scan adds to them, or adds more.
 	in_rate_g = in->rate; in_center_g = in->center_hz;
 	if (!clusters_off) {
@@ -496,7 +532,8 @@ int main(int argc, char **argv) {
 	if (threads <= 0) threads = scan ? (int)ncpu : nslots < ncpu ? nslots : (int)ncpu;
 	if (threads < 1) threads = 1;
 	if (threads > MAX_CHANNELS) threads = MAX_CHANNELS;
-	pool_t pool = {.slots = slots, .nchannels = nslots, .nthreads = threads, .clusters = clusters, .nclusters = nclusters};
+	pool_t pool = {.slots = slots, .nchannels = nslots, .nthreads = threads, .clusters = clusters, .nclusters = nclusters,
+		.tap = voice_tap, .taps = tap_slots};
 	pthread_t tids[MAX_CHANNELS]; worker_arg_t args[MAX_CHANNELS];
 	pthread_barrier_init(&pool.start, NULL, threads + 1);
 	pthread_barrier_init(&pool.mid, NULL, threads);   // Workers only: clusters done before channels start.
@@ -533,6 +570,28 @@ int main(int argc, char **argv) {
 						"another USB port, a lower rate (-s), or a faster machine.\n", got / 1e6, in->rate / 1e6, 100 * (1 - got / in->rate));
 				rate_checked = 1;
 			}
+		}
+		if (voice_tap) {
+			int tap_changed = 0;
+			iq_tap_producer_heartbeat(voice_tap);
+			for (int i = 0; i < IQ_TAP_MAX_SLOTS; i++) {
+				double req_f = 0; uint32_t req_g = 0; int chg = 0;
+				int want = iq_tap_producer_poll(voice_tap, i, &req_f, &req_g, &chg);
+				if (!chg) continue;
+				tap_changed = 1;
+				frontend_free(tap_slots[i].fe); tap_slots[i].fe = NULL;
+				tap_slots[i].active = 0;
+				if (want && fabs(req_f - in->center_hz) <= usable) {
+					tap_slots[i].cl = cluster_for(req_f);
+					const cluster_t *cl = &clusters[tap_slots[i].cl];
+					tap_slots[i].fe = frontend_new(cl->rate, req_f - cl->center, IQ_TAP_TARGET_RATE, 12000.0, 10000.0, 4000.0);
+					tap_slots[i].gen = req_g;
+					tap_slots[i].freq_hz = req_f;
+					tap_slots[i].active = 1;
+					iq_tap_producer_ack(voice_tap, i, req_g, tap_slots[i].fe->rate, req_f);
+				}
+			}
+			if (tap_changed) clusters_gc(slots, nslots, tap_slots);
 		}
 		pool.iq = bufs[k]; pool.n = n; pool.now_ms = start_ms + consumed / in->rate * 1000; pool.nchannels = nslots;
 		pool.nclusters = nclusters;
@@ -586,20 +645,21 @@ int main(int argc, char **argv) {
 				trials += slots[i].trial;
 				// Around a channel, what is still its own signal: Aero-H+ ~10 kHz wide, STD-C's skirts reach ~2 kHz
 				// out (tried as narrow Aero-L carriers, they only cost CPU), Aero-L 5 kHz apart from its neighbours.
-				double tol = (slots[i].types[0] == CH_AERO_H || !strcmp(ci.type, "aero") || cr->width > 6000) ? 7000
+				double tol = (slots[i].types[0] == CH_AERO_H || !strcmp(ci.type, "aero") || cr->width >= 4500) ? 7000
 					: !strcmp(ci.type, "stdc") ? 3000 : 1500;
 				if (fabs(ci.freq - cr->freq) < tol) covered = 1;
 			}
 			for (int g = 0; g < nignore; g++) if (fabs(ignore[g].freq - cr->freq) < 1000 && seconds < ignore[g].until) covered = 1;
 			if (covered || trials >= MAX_TRIALS || nslots >= MAX_CHANNELS) continue;
 			if (fabs(cr->freq - in->center_hz) > usable) continue;
-			// What the width allows: MSK 600 ~0.9 kHz, MSK 1200 and STD-C BPSK ~1.5-2.5 kHz, Aero-H+ ~10 kHz.
+			// What the width allows: MSK 600 ~0.9 kHz, MSK 1200 and STD-C BPSK ~1.5-2.5 kHz,
+			// Aero-H+ ~4.5-10 kHz depending on SNR above the 5 dB scan floor.
 			int types[3], nt = 0;
 			if (cr->width < 300) continue;  // An unmodulated tone or a spur.
 			if (cr->width < 1300) types[nt++] = CH_AERO_L600;
 			else if (cr->width < 2400) { types[nt++] = CH_AERO_L1200; types[nt++] = CH_STDC; }
 			else if (cr->width < 4500) types[nt++] = CH_STDC;
-			else if (cr->width > 6000 && cr->width < 16000) types[nt++] = CH_AERO_H;
+			else if (cr->width < 16000) types[nt++] = CH_AERO_H;
 			if (!nt) continue;
 			slot_t *s = &slots[nslots];
 			memset(s, 0, sizeof *s);
@@ -632,7 +692,7 @@ int main(int argc, char **argv) {
 				tdms[t].mhz, tdms[t].sat, tdms[t].les);
 		}
 		for (int g = 0; g < nignore;) if (seconds >= ignore[g].until) ignore[g] = ignore[--nignore]; else g++;
-		if (scanner) clusters_gc(slots, nslots);
+		if (scanner) clusters_gc(slots, nslots, tap_slots);
 
 		if (content_enabled() && seconds >= next_web) content_tick(now_ms);
 		if (web_enabled() && seconds >= next_web) {
@@ -653,9 +713,11 @@ int main(int argc, char **argv) {
 	web_stop();
 	content_stop();
 	for (int i = 0; i < nslots; i++) channel_free(slots[i].ch);
+	for (int i = 0; i < IQ_TAP_MAX_SLOTS; i++) frontend_free(tap_slots[i].fe);
+	iq_tap_producer_close(voice_tap);
 	for (int i = 0; i < nclusters; i++) cluster_free(&clusters[i]);
 	scan_free(scanner);
-	in->close(in); out_close(); archive_close();
+	in->close(in); voice_bus_close(); out_close(); archive_close();
 	free(bufs[0]); free(bufs[1]);
 	return input_failed;  // A live source that stopped: non-zero, for the service manager.
 }

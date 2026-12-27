@@ -142,6 +142,30 @@ def init_db(con):
             sat TEXT, freq INTEGER, les INTEGER, station TEXT, t INTEGER,
             PRIMARY KEY (sat, freq)
         );
+        -- Aero P-channel C-channel assignments ("cassign" event): metadata only; aes_hash is keyed.
+        CREATE TABLE IF NOT EXISTS c_assignments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            t INTEGER, sat TEXT, svc TEXT, p_freq INTEGER, freq INTEGER, tx_freq INTEGER,
+            ges TEXT, aes_hash TEXT, su TEXT, oct6 TEXT, prio INTEGER,
+            rx_spot INTEGER, tx_spot INTEGER, p_off REAL, p_snr REAL, in_band INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS ix_c_assignments_t ON c_assignments(t);
+        CREATE INDEX IF NOT EXISTS ix_c_assignments_aes ON c_assignments(aes_hash);
+        -- Voice sidecar session summaries (inmarsat-voice-*.jsonl, type="voice_worker_state").
+        CREATE TABLE IF NOT EXISTS voice_calls (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            t INTEGER, sat TEXT, worker_id TEXT, call_id TEXT, aes_hash TEXT,
+            freq INTEGER, c_snr REAL, ber REAL, voice_frames INTEGER,
+            concealed_frames INTEGER, su_ok INTEGER, drop_reason TEXT
+        );
+        CREATE INDEX IF NOT EXISTS ix_voice_calls_t ON voice_calls(t);
+        CREATE INDEX IF NOT EXISTS ix_voice_calls_aes ON voice_calls(aes_hash);
+        -- Voice sidecar audit events (voice_preempt, voice_subband_su).
+        CREATE TABLE IF NOT EXISTS voice_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            t INTEGER, kind TEXT, sat TEXT, worker_id TEXT, call_id TEXT, aes_hash TEXT, detail TEXT
+        );
+        CREATE INDEX IF NOT EXISTS ix_voice_events_t ON voice_events(t);
         """
     )
     con.execute("INSERT INTO meta(key,value) VALUES('schema',?) "
@@ -229,6 +253,9 @@ class Agg:
         self.stations = {}  # (sat,freq) -> (les, station, t)
         self.spkt = {}      # (hour,sat,freq,desc) -> [count, bytes]
         self.sigs = []      # stdc_sig rows
+        self.cassigns = []  # c_assignments rows
+        self.vcalls = []    # voice_calls rows
+        self.vevents = []   # voice_events rows
         self.lines = self.bad = 0
 
     def add(self, d, key, n=1):
@@ -300,10 +327,34 @@ class Agg:
         elif e == "ssig":
             self.sigs.append((sec_of(ev["t"]), ev.get("sat", "?"), int(ev["freq"]), ev.get("cles"), ev.get("d"),
                               ev.get("ship"), ev.get("les"), ev.get("lc"), ev.get("pres"), ev.get("pkt"), ev.get("bytes")))
+        elif e == "cassign":
+            self.cassigns.append((sec_of(ev["t"]), ev.get("sat", "?"), ev.get("svc", "?"),
+                                  int(ev.get("p_freq", 0)), int(ev.get("freq", 0)), int(ev.get("tx_freq", 0)),
+                                  ev.get("ges", ""), ev.get("aes_hash", ""), ev.get("su", ""), ev.get("oct6", ""),
+                                  int(ev.get("prio", 0)), int(ev.get("rx_spot", 0)), int(ev.get("tx_spot", 0)),
+                                  float(ev.get("p_off", 0.0)), float(ev.get("p_snr", 0.0)), int(ev.get("in_band", 0))))
         elif e == "chan":
             self.events.append((sec_of(ev["t"]), ev.get("op"), ev.get("f"), ev.get("svc"), ev.get("sat"), ev.get("why")))
         elif e == "start":
             self.events.append((sec_of(ev["t"]), "start", None, None, None, ev.get("src")))
+        elif ev.get("schema") == "inmarsat.voice.v1":
+            vt = ev.get("type")
+            ts = sec_of(ev["ts_ms"])
+            if vt == "voice_worker_state":
+                self.vcalls.append((ts, ev.get("sat", "?"), ev.get("worker_id", ""), ev.get("call_id", ""),
+                                    ev.get("aes_hash", ""), int(ev.get("freq_hz", 0)), float(ev.get("c_ch_snr_db", 0.0)),
+                                    float(ev.get("ber_est", 0.0)), int(ev.get("voice_frames", 0)),
+                                    int(ev.get("concealed_frames", 0)), int(ev.get("su_ok", 0)),
+                                    ev.get("drop_reason") or ""))
+            elif vt == "voice_preempt":
+                detail = json.dumps({k: ev.get(k) for k in ("evicted_call_id", "new_call_id", "reason",
+                                     "evicted_c_ch_snr_db", "evicted_priority", "new_priority")}, separators=(",", ":"))
+                self.vevents.append((ts, vt, ev.get("sat", "?"), ev.get("worker_id", ""),
+                                     ev.get("evicted_call_id", ""), "", detail))
+            elif vt == "voice_subband_su":
+                detail = json.dumps({k: ev.get(k) for k in ("su_type", "teardown", "hex")}, separators=(",", ":"))
+                self.vevents.append((ts, vt, ev.get("sat", "?"), "", ev.get("call_id", ""),
+                                     ev.get("aes_hash", ""), detail))
 
     def flush(self, con):
         def upsert(table, cols, d):
@@ -342,6 +393,17 @@ class Agg:
         con.executemany("INSERT INTO stations VALUES(?,?,?,?,?) ON CONFLICT(sat,freq) DO UPDATE SET "
                         "les=excluded.les, station=excluded.station, t=excluded.t WHERE excluded.t>=stations.t",
                         [(*k, *v) for k, v in self.stations.items()])
+        con.executemany(
+            "INSERT INTO c_assignments(t,sat,svc,p_freq,freq,tx_freq,ges,aes_hash,su,oct6,prio,"
+            "rx_spot,tx_spot,p_off,p_snr,in_band) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            self.cassigns)
+        con.executemany(
+            "INSERT INTO voice_calls(t,sat,worker_id,call_id,aes_hash,freq,c_snr,ber,"
+            "voice_frames,concealed_frames,su_ok,drop_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            self.vcalls)
+        con.executemany(
+            "INSERT INTO voice_events(t,kind,sat,worker_id,call_id,aes_hash,detail) VALUES(?,?,?,?,?,?,?)",
+            self.vevents)
 
 
 def ingest_file(con, path, agg, verbose):
