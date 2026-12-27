@@ -14,6 +14,9 @@ from vdl2-observatory's server.py.
   GET /api/aviation   -> its data (?hours=N&sat=ID&aes=HEX)
   GET /maritime       -> STD-C EGC broadcasts
   GET /api/maritime   -> its data (?hours=N&sat=ID&prio=P)
+  GET /search         -> Search: every stored Aero ACARS message and STD-C EGC broadcast
+  GET /api/search     -> its data (?ac=&q=&sat=&svc=&kind=&lbl=&ges=&ch=&from=&to=&hb=&sort=)
+  GET /api/search.csv -> CSV export of matching messages
   GET /healthz        -> ok
 
 Usage:
@@ -33,6 +36,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aviation_view  # noqa: E402
 import maritime_view  # noqa: E402
 import overview_view  # noqa: E402
+import search  # noqa: E402
+import search_view  # noqa: E402
 
 DB_PATH = "observatory/observatory.db"
 # iridium-observatory uses 8888/8890 and vdl2-observatory 8889/8891, so all three can share a host.
@@ -48,13 +53,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _send(self, code, body, ctype, cache="no-store"):
+    def _send(self, code, body, ctype, cache="no-store", extra_headers=None):
         if isinstance(body, str):
             body = body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", cache)
         self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -84,6 +91,17 @@ class Handler(BaseHTTPRequestHandler):
             self._page(maritime_view.PAGE)
         elif u.path == "/api/maritime":
             self._json(maritime_view.build_maritime, self.db_path, arg("hours"), arg("sat"), arg("prio"))
+        elif u.path == "/search":
+            self._page(search_view.SEARCH_PAGE)
+        elif u.path == "/api/search":
+            self._json(search.build_search, self.db_path, q)
+        elif u.path == "/api/search.csv":
+            try:
+                body = search.search_csv(self.db_path, q)
+                self._send(200, body, "text/csv; charset=utf-8",
+                           extra_headers={"Content-Disposition": 'attachment; filename="inmarsat-search.csv"'})
+            except Exception as e:
+                self._send(500, f"error,{e}\n", "text/csv; charset=utf-8")
         elif u.path == "/healthz":
             self._send(200, "ok", "text/plain")
         else:

@@ -217,7 +217,7 @@ def page(title, active, sub, body, script, api):
     nav = "".join(
         f'<a href="{href}"{on if key == active else ""}>{label}</a>'
         for key, href, label in (("overview", "/", "Overview"), ("aviation", "/aviation", "Aviation"),
-                                 ("maritime", "/maritime", "Maritime")))
+                                 ("maritime", "/maritime", "Maritime"), ("search", "/search", "Search")))
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title><style>{STYLE}</style></head>
