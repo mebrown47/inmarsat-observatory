@@ -23,6 +23,8 @@ const plan_channel_t PLAN[] = {
 	{"i4f3", 1545.1750, "aerol600"},
 	{"i4f3", 1546.0050, "aero"}, {"i4f3", 1546.0200, "aero"}, {"i4f3", 1546.0625, "aero"},
 	{"i4f3", 1546.0775, "aero"},
+	// Active I-4 F3 10.5k Aero-H+ P-channels carrying C-channel voice assignments (Atlanta feeder, 2026-12-27).
+	{"i4f3", 1545.3325, "aero"}, {"i4f3", 1545.3525, "aero"}, {"i4f3", 1545.3675, "aero"},
 	// Found by --scan on the Atlanta feeder, 2026-10-29: Aero-L via GES 43/44 (39 aircraft also heard
 	// on the channels above, and an aircraft is logged on to one satellite at a time), and the LES
 	// TDM carriers whose bulletin boards report AOR-W, as 1537.700 does.
