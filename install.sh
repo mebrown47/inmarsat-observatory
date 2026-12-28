@@ -253,6 +253,26 @@ parse_current() {
 if [ -f "$CONF" ] && [ "$MODE" != reconfigure ]; then
   info "Config"
   ok "keeping $CONF (./install.sh --reconfigure to redo it)"
+  if ! grep -q '^VOICE_ENABLE=' "$CONF"; then
+    {
+      cat "$CONF"
+      cat <<'EOF'
+
+# Optional Classic Aero 8.4k C-channel voice sidecar (aero-voice-rx; off by default).
+# Set VOICE_ENABLE="yes" and re-run ./install.sh to enable; local monitor binds 127.0.0.1 only.
+VOICE_ENABLE="no"
+VOICE_WORKERS="4"
+VOICE_UDP="127.0.0.1:8896"
+VOICE_TAP="/dev/shm/inmarsat-voice.tap"
+VOICE_WEB_PORT="8895"
+VOICE_VOCODER=""
+VOICE_SAVE_CLIPS=""
+VOICE_CLIP_TTL_HOURS="24"
+VOICE_CLIP_MAX_MB="256"
+EOF
+    } | root_write "$CONF" 0644
+    ok "added default VOICE_* options (off) to $CONF"
+  fi
   # shellcheck disable=SC1090
   . "$CONF"
 else
@@ -339,6 +359,7 @@ mkdir -p "$STAGE/bin" "$STAGE/observatory"
 cp "$BIN" "$STAGE/bin/"
 [ -x "$BUILD_DIR/aero-voice-rx" ] && cp "$BUILD_DIR/aero-voice-rx" "$STAGE/bin/"
 cp "$REPO_ROOT"/observatory/*.py "$STAGE/observatory/"
+[ -d "$PREFIX/lib" ] && cp -a "$PREFIX/lib" "$STAGE/"
 git -C "$REPO_ROOT" describe --always --dirty --tags > "$STAGE/VERSION" 2>/dev/null || echo unknown > "$STAGE/VERSION"
 # Swap the whole tree in by rename, so the services never see half a copy.
 as_root rm -rf "$PREFIX.new" "$PREFIX.old"
@@ -352,6 +373,9 @@ as_root ln -sf "$PREFIX/bin/inmarsat-rx" /usr/local/bin/inmarsat-rx
 ok "version $(cat "$STAGE/VERSION")"
 as_root mkdir -p "$ARCHIVE_DIR"
 as_root chown -R "$RUN_USER:" "$DATA_DIR"
+if [ -n "$VOICE_SAVE_CLIPS" ]; then
+  as_root install -d -m 0700 -o "$RUN_USER" -g "$RUN_USER" "$VOICE_SAVE_CLIPS"
+fi
 ok "data in $DATA_DIR"
 
 # ---- services ---------------------------------------------------------------
