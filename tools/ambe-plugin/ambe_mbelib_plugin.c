@@ -66,7 +66,7 @@ int ambe_plugin_decode_4800(void *ctx, const uint8_t frame[VOICE_AMBE_BYTES], in
 	c->err_str[0] = 0;
 	mbe_processAmbe4800x3600Frame(pcm, &errs, &errs2, c->err_str,
 		c->ambe_fr, c->ambe_d, &c->cur, &c->prev, &c->prev_enh, 3);
-	// mbelib already performs parametric MBE frame repeat/mute concealment internally on errs2 > 3;
-	// return 0 so the caller preserves mbelib's synthesized concealment/silence rather than overwriting it.
-	return 0;
+	// Let mbelib handle mild 1..4 bit Golay errors parametrically; signal severe erasures (>4)
+	// so aero-voice-rx applies smooth fading PLC and counts concealed frames accurately.
+	return errs2 > 4 ? 1 : 0;
 }

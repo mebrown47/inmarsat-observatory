@@ -16,6 +16,8 @@ typedef struct c_demod c_demod_t;
 c_demod_t *c_demod_new(double in_rate_hz);
 void c_demod_free(c_demod_t *d);
 void c_demod_reset(c_demod_t *d);
+// Notify demodulator that downstream superframe sync succeeded (prevents premature unlock reset at low SNR).
+void c_demod_notify_sync(c_demod_t *d);
 // Process n complex samples (2*n floats); writes interleaved I/Q soft symbols to *symbols, returns symbol count.
 int c_demod_process(c_demod_t *d, const float *iq, int n, const float **symbols);
 c_demod_status_t c_demod_status(const c_demod_t *d);

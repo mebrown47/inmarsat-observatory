@@ -128,6 +128,7 @@ typedef struct {
 	vw_slot_t clip_meta;
 	int in_feed, pending_free;
 	int was_vox;
+	unsigned long sf_concealed;
 	double cur_t_ms;
 } rt_worker_t;
 
@@ -150,7 +151,7 @@ static void on_ambe_frame(const uint8_t ambe[C_AMBE_FRAME_BYTES], void *user) {
 	rt_worker_t *w = &app->workers[ctx->slot];
 	if (!w->active || (!app->web_on && !app->clips) || !w->vocoder) return;
 	int16_t pcm[VOICE_PCM_SAMPLES];
-	vocoder_decode(w->vocoder, ambe, pcm);
+	if (vocoder_decode(w->vocoder, ambe, pcm) > 0) w->sf_concealed++;
 	if (app->web_on) voice_web_push_pcm(ctx->slot, pcm);
 	if (app->clips) {
 		if (!w->clip) {
@@ -170,9 +171,12 @@ static void on_superframe(const c_superframe_t *sf, void *user) {
 	voice_app_t *app = ctx->app;
 	rt_worker_t *w = &app->workers[ctx->slot];
 	if (!w->active || !w->demod) return;
+	c_demod_notify_sync(w->demod);
 	c_demod_status_t st = c_demod_status(w->demod);
+	unsigned long conc = w->sf_concealed;
+	w->sf_concealed = 0;
 	vw_sched_on_superframe(app->sched, ctx->slot, st.snr_db, sf->ber, st.vox_active,
-		(unsigned long)sf->voice_frames, 0, (unsigned long)sf->su_ok, sf->teardown_su, w->cur_t_ms);
+		(unsigned long)sf->voice_frames, conc, (unsigned long)sf->su_ok, sf->teardown_su, w->cur_t_ms);
 	const vw_slot_t *sl = vw_sched_slot(app->sched, ctx->slot);
 	if (w->active && sl && sl->call_id[0]) w->clip_meta = *sl;
 }
@@ -232,6 +236,7 @@ static void on_tap_target(int slot, double tuned_freq_hz, const char *call_id, v
 	}
 	w->tap_ready = 0;
 	w->was_vox = 0;
+	w->sf_concealed = 0;
 	w->tuned_freq_hz = tuned_freq_hz;
 	w->active = tuned_freq_hz > 0.0;
 	if (app->tap) w->tap_gen = iq_tap_consumer_request(app->tap, slot, tuned_freq_hz);

@@ -345,6 +345,34 @@ static int test_c_demod(void) {
 		fails++;
 	}
 	free(iq);
+
+	// Long continuous 6 s carrier must NOT false-drop VOX or self-reset (regression test for noise_pwr creep).
+	c_demod_reset(d);
+	const int n6 = (int)(rate * 6.0);
+	float *iq6 = malloc((size_t)n6 * 2 * sizeof(float));
+	ph = 0.0;
+	for (int i = 0; i < n6; i++) {
+		int sym = i / 8;
+		float bi = ((sym * 7 + 1) & 1) ? 0.707f : -0.707f;
+		float bq = ((((i + 4) / 8) * 11 + 3) & 1) ? 0.707f : -0.707f;
+		double c = cos(ph), s = sin(ph);
+		iq6[2 * i] = (float)(bi * c - bq * s);
+		iq6[2 * i + 1] = (float)(bi * s + bq * c);
+		ph += dph;
+	}
+	int vox_drops = 0, acq_seen = 0;
+	for (int off = 0; off < n6; off += 880) {
+		int chunk = n6 - off > 880 ? 880 : n6 - off;
+		c_demod_process(d, iq6 + 2 * off, chunk, &syms);
+		c_demod_status_t s6 = c_demod_status(d);
+		if (s6.acquired) acq_seen = 1;
+		if (acq_seen && !s6.vox_active) vox_drops++;
+	}
+	if (!acq_seen || vox_drops > 0) {
+		printf("c_demod 6s continuous regression failed: acq=%d vox_drops=%d\n", acq_seen, vox_drops);
+		fails++;
+	}
+	free(iq6);
 	c_demod_free(d);
 	return fails;
 }
